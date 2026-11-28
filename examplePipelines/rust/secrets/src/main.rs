@@ -7,23 +7,25 @@ fn main() {
         "values when the task starts, so they never show up in the pipeline config."
     ));
 
+    // Runs Gofer's debug log program, built from its source in the repo.
     pipeline.task(
-        Task::new(
-            "simple-task",
-            "ghcr.io/clintjedwards/gofer/debug/log:latest",
-        )
-        .description("This task has no dependencies so it will run immediately")
-        .variables(HashMap::from([
-            ("SOME_VARIABLE", "something here".to_string()),
-            (
-                "ALTERNATE_LOGS_HEADER",
-                pipeline_secret("alternate_logs_header"),
-            ),
-            (
-                "SOME_GLOBAL_SECRET_I_NEED",
-                global_secret("test_secret_global"),
-            ),
-        ])),
+        Task::new("simple-task", "golang:1")
+            .description("This task has no dependencies so it will run immediately")
+            .copy("../../../containers/debug/log", "/src")
+            .run("cd /src && go build -o /app/log .")
+            .keep(["/app/log"], "debian:13-slim")
+            .command(vec!["/app/log".into()])
+            .variables(HashMap::from([
+                ("SOME_VARIABLE", "something here".to_string()),
+                (
+                    "ALTERNATE_LOGS_HEADER",
+                    pipeline_secret("alternate_logs_header"),
+                ),
+                (
+                    "SOME_GLOBAL_SECRET_I_NEED",
+                    global_secret("test_secret_global"),
+                ),
+            ])),
     );
 
     pipeline.finish().unwrap();

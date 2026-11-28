@@ -23,13 +23,22 @@ func main() {
 				"together containers that depend on other container's end states. This is obviously very useful if you want to perform " +
 				"certain trees of actions depending on what happens in earlier containers.")
 
-	pipeline.Task(sdk.NewTask("first-task", "ghcr.io/clintjedwards/gofer/debug/wait:latest").
+	// The first two tasks run Gofer's small debug programs, built from their source in the repo.
+	pipeline.Task(sdk.NewTask("first-task", "golang:1").
 		Description("This task has no dependencies so it will run immediately").
+		Copy("../../../containers/debug/wait", "/src").
+		Run("cd /src && go build -o /app/wait .").
+		Keep([]string{"/app/wait"}, "debian:13-slim").
+		Command("/app/wait").
 		Variables(map[string]string{"WAIT_DURATION": "20s"}))
 
-	pipeline.Task(sdk.NewTask("depends-on-first", "ghcr.io/clintjedwards/gofer/debug/log:latest").
+	pipeline.Task(sdk.NewTask("depends-on-first", "golang:1").
 		Description("This task depends on the first task to finish with a successful result. This means "+
 			"that if the first task fails this task will not run").
+		Copy("../../../containers/debug/log", "/src").
+		Run("cd /src && go build -o /app/log .").
+		Keep([]string{"/app/log"}, "debian:13-slim").
+		Command("/app/log").
 		DependsOn("first-task", sdk.RequiredParentStatusSuccess).
 		Variables(map[string]string{"LOGS_HEADER": "This string is a stand in for something you might pass to your task"}))
 

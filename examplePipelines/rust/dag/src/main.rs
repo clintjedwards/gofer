@@ -17,24 +17,27 @@ fn main() {
         "want to perform certain trees of actions depending on what happens in earlier containers."
     ));
 
+    // The first two tasks run Gofer's small debug programs, built from their source in the repo.
     pipeline.task(
-        Task::new(
-            "first-task",
-            "ghcr.io/clintjedwards/gofer/debug/wait:latest",
-        )
-        .description("This task has no dependencies so it will run immediately")
-        .variables(vec![("WAIT_DURATION", "20s")]),
+        Task::new("first-task", "golang:1")
+            .description("This task has no dependencies so it will run immediately")
+            .copy("../../../containers/debug/wait", "/src")
+            .run("cd /src && go build -o /app/wait .")
+            .keep(["/app/wait"], "debian:13-slim")
+            .command(vec!["/app/wait".into()])
+            .variables(vec![("WAIT_DURATION", "20s")]),
     );
 
     pipeline.task(
-        Task::new(
-            "depends-on-first",
-            "ghcr.io/clintjedwards/gofer/debug/log:latest",
-        )
+        Task::new("depends-on-first", "golang:1")
         .description(concat!(
             "This task depends on the first task to finish with a successful result. This means ",
             "that if the first task fails this task will not run"
         ))
+        .copy("../../../containers/debug/log", "/src")
+        .run("cd /src && go build -o /app/log .")
+        .keep(["/app/log"], "debian:13-slim")
+        .command(vec!["/app/log".into()])
         .depends_on("first-task", RequiredParentStatus::Success)
         .variables(vec![(
             "LOGS_HEADER",
