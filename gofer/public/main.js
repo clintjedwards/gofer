@@ -90,7 +90,7 @@ async function loadNamespaces() {
   setHtml(
     "namespace-picker",
     `<label class="flex items-center gap-2"><span class="text-gray-500 dark:text-gray-400">Namespace</span>
-      <select id="namespace-select" class="rounded border-0 py-1 pl-2 pr-8 text-sm text-gray-900 ring-1 ring-inset ring-gray-300 dark:bg-neutral-900 dark:text-gray-100 dark:ring-neutral-600">${options}</select>
+      <select id="namespace-select" class="rounded-sm border-0 py-1 pl-2 pr-8 text-sm text-gray-900 ring-1 ring-inset ring-gray-300 dark:bg-neutral-900 dark:text-gray-100 dark:ring-neutral-600">${options}</select>
     </label>`
   );
 }
@@ -182,12 +182,14 @@ function render(entries) {
 
 function renderRecentRuns(allRuns) {
   const filter = document.getElementById("run-filter");
+  // Swapped rather than layered, since Tailwind's `inline-flex` would win over `hidden` if both were set.
   filter.classList.toggle("hidden", !session);
+  filter.classList.toggle("inline-flex", Boolean(session));
   const mine = session && runFilter === "mine";
 
   if (session) {
     const option = (value, label) =>
-      `<button type="button" data-run-filter="${value}" class="rounded px-3 py-1 ${runFilter === value ? "bg-gray-100 dark:bg-neutral-700 font-medium" : "text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100"}">${label}</button>`;
+      `<button type="button" data-run-filter="${value}" class="rounded-sm px-3 py-1 ${runFilter === value ? "bg-gray-100 dark:bg-neutral-700 font-medium" : "text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100"}">${label}</button>`;
     setHtml("run-filter", option("all", "All runs") + option("mine", "Started by me"));
   }
 
@@ -238,7 +240,7 @@ function hourlyBars(counts, windowStart) {
       const height = value === 0 ? "2px" : `${Math.max((value / max) * 100, 12)}%`;
       const color = value === 0 ? "bg-gray-200 dark:bg-neutral-700" : current ? "bg-emerald-500" : "bg-gray-300 dark:bg-neutral-500";
       return `<span title="${label}: ${value} run${value === 1 ? "" : "s"}" class="flex h-full w-[3px] items-end">
-          <span class="w-full rounded-t-sm ${color}" style="height:${height}"></span>
+          <span class="w-full rounded-t-xs ${color}" style="height:${height}"></span>
         </span>`;
     })
     .join("");
@@ -306,7 +308,7 @@ function renderStats(allRuns, now) {
 
 function renderActivityLegend() {
   return Object.values(OUTCOMES)
-    .map((outcome) => `<span class="flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-sm ${outcome.bar}"></span>${outcome.label}</span>`)
+    .map((outcome) => `<span class="flex items-center gap-1.5"><span class="inline-block size-2.5 rounded-xs ${outcome.bar}"></span>${outcome.label}</span>`)
     .join("");
 }
 
@@ -349,12 +351,12 @@ function renderActivity(allRuns, since) {
 
     const breakdown = Object.entries(day.counts)
       .filter(([, count]) => count > 0)
-      .map(([key, count]) => `<div class="flex items-center justify-between gap-4"><span class="flex items-center gap-1.5"><span class="inline-block size-2 rounded-sm ${OUTCOMES[key].bar}"></span>${OUTCOMES[key].label}</span><span class="tabular-nums">${count}</span></div>`)
+      .map(([key, count]) => `<div class="flex items-center justify-between gap-4"><span class="flex items-center gap-1.5"><span class="inline-block size-2 rounded-xs ${OUTCOMES[key].bar}"></span>${OUTCOMES[key].label}</span><span class="tabular-nums">${count}</span></div>`)
       .join("");
 
     return `<div class="group relative flex flex-1 flex-col items-center">
-        <div class="flex w-full justify-center rounded-sm group-hover:bg-gray-100 dark:group-hover:bg-neutral-700/50" style="height:${chartHeight}px">
-          <div class="flex w-full max-w-[24px] flex-col-reverse self-end overflow-hidden rounded-t" style="height:${(total / scaleMax) * chartHeight}px">${segments.join("")}</div>
+        <div class="flex w-full justify-center rounded-xs group-hover:bg-gray-100 dark:group-hover:bg-neutral-700/50" style="height:${chartHeight}px">
+          <div class="flex w-full max-w-[24px] flex-col-reverse self-end overflow-hidden rounded-t-sm" style="height:${(total / scaleMax) * chartHeight}px">${segments.join("")}</div>
         </div>
         <span class="mt-2 text-[11px] text-gray-500 dark:text-gray-400 ${i % 2 === (days.length - 1) % 2 ? "" : "invisible"}">${label}</span>
         <div class="pointer-events-none absolute bottom-full z-10 mb-1 hidden w-40 ${i >= days.length - 3 ? "right-0" : "left-0"} rounded-md bg-white dark:bg-neutral-900 p-2 text-xs shadow-lg ring-1 ring-gray-200 dark:ring-neutral-700 group-hover:block">
@@ -402,7 +404,7 @@ function renderHistory(runs) {
   // Oldest on the left, newest on the right, padded on the left so every card's strip lines up.
   const recent = runs.slice(0, HISTORY_LENGTH).reverse();
   const padding = new Array(HISTORY_LENGTH - recent.length)
-    .fill(`<span class="h-6 flex-1 rounded-sm bg-gray-100 dark:bg-neutral-700/50"></span>`)
+    .fill(`<span class="h-6 flex-1 rounded-xs bg-gray-100 dark:bg-neutral-700/50"></span>`)
     .join("");
 
   const squares = recent
@@ -410,7 +412,7 @@ function renderHistory(runs) {
       const outcome = runOutcome(run);
       const title = `#${run.run_id} · ${OUTCOMES[outcome].label.toLowerCase()} · ${compactDuration(runDurationMs(run))} · ${relativeTime(run.created)}`;
       return `<a href="${escapeHtml(runDetailsLink(run))}" title="${escapeHtml(title)}"
-          class="h-6 flex-1 rounded-sm ${OUTCOMES[outcome].bar} ${outcome === "running" ? "animate-pulse" : ""} hover:opacity-70"></a>`;
+          class="h-6 flex-1 rounded-xs ${OUTCOMES[outcome].bar} ${outcome === "running" ? "animate-pulse" : ""} hover:opacity-70"></a>`;
     })
     .join("");
 

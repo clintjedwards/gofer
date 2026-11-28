@@ -209,9 +209,34 @@ cleanup-integration-tests:
 > @rm -rf /tmp/gofer* gofer/tests/fixtures || true
 > @docker rmi gofer-hurl-image > /dev/null 2>&1 || true
 
-## run-tailwind: Run the tailwind compiler
-run-tailwind:
-> npx tailwindcss@3.4.17 -i ./gofer/src/main.css -o ./gofer/public/css/main.css --watch >/dev/null 2>&1
+# The compiled CSS is committed, so everyone builds it with the same Tailwind. Gofer uses Tailwind's standalone CLI,
+# which doesn't need Node. Set TAILWIND to its path if it isn't on your PATH as tailwindcss.
+TAILWIND_VERSION = 4.3.5
+TAILWIND ?= tailwindcss
+TAILWIND_ASSET = tailwindcss-linux-$(if $(filter x86_64,$(shell uname -m)),x64,arm64)
+TAILWIND_RELEASE = https://github.com/tailwindlabs/tailwindcss/releases/download/v$(TAILWIND_VERSION)
+
+## check-tailwind: fail with steps to install it if the pinned version of the Tailwind CLI isn't installed
+check-tailwind:
+> @found="$$($(TAILWIND) --help 2> /dev/null | head -1 || true)"
+> if [[ "$$found" != *"tailwindcss v$(TAILWIND_VERSION)" ]]; then
+>   echo -e "$(COLOR_RED)The web UI's CSS needs Tailwind's standalone CLI v$(TAILWIND_VERSION) as '$(TAILWIND)'.$(COLOR_END)"
+>   echo "Found: $${found:-nothing}"
+>   echo
+>   echo "To install it, run these. ~/.local/bin has to be on your PATH; swap in any folder that is, or install it"
+>   echo "anywhere and set TAILWIND to its path:"
+>   echo
+>   echo "  curl -fsSLO $(TAILWIND_RELEASE)/$(TAILWIND_ASSET)"
+>   echo "  curl -fsSL $(TAILWIND_RELEASE)/sha256sums.txt | sha256sum -c --ignore-missing && \\"
+>   echo "    install -Dm 755 $(TAILWIND_ASSET) ~/.local/bin/tailwindcss && rm $(TAILWIND_ASSET)"
+>   exit 1
+> fi
+.PHONY: check-tailwind
+
+## run-tailwind: rebuild the web UI's CSS whenever its files change
+# Plain --watch stops once stdin closes, and under 'make -j' only one job keeps stdin, so this uses --watch=always.
+run-tailwind: check-tailwind
+> $(TAILWIND) -i ./gofer/src/main.css -o ./gofer/public/css/main.css --watch=always >/dev/null 2>&1
 
 ## clippy-pedantic: Let clippy nitpick your code.
 clippy-pedantic:

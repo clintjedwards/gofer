@@ -1,3 +1,14 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+/* Only the web UI's files hold class names; scanning the whole repo would pick up words from the docs and Rust code. */
+@import "tailwindcss" source(none);
+@source "../public";
+
+/* Dark mode follows the `dark` class the theme toggle puts on <html>, not the system setting. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Tailwind 4 gives buttons the browser's default cursor; the UI was built with the pointer Tailwind 3 used. */
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}

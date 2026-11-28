@@ -295,10 +295,10 @@ async function consumeLoginCode() {
 // once we know who's signed in. `onSessionChange` runs after a sign in or sign out so the page can reload data.
 async function setupHeader({ active = "", onSessionChange = () => {} } = {}) {
   const header = document.getElementById("site-header");
-  header.className = "sticky top-0 z-30 border-b border-gray-200 dark:border-neutral-700 bg-white/90 dark:bg-neutral-800/90 backdrop-blur";
+  header.className = "sticky top-0 z-30 border-b border-gray-200 dark:border-neutral-700 bg-white/90 dark:bg-neutral-800/90 backdrop-blur-sm";
   header.innerHTML = `<div class="mx-auto flex h-16 max-w-6xl items-center gap-6 px-6">
       <a href="/" class="flex items-baseline gap-2">
-        <span class="text-2xl font-semibold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 to-emerald-700 dark:to-emerald-200">Gofer</span>
+        <span class="text-2xl font-semibold tracking-tight text-transparent bg-clip-text bg-linear-to-r from-emerald-400 to-emerald-700 dark:to-emerald-200">Gofer</span>
         <span id="version" class="rounded-full bg-gray-100 dark:bg-neutral-700 px-2 py-0.5 text-[11px] font-mono text-gray-500 dark:text-gray-400"></span>
       </a>
       <span class="hidden lg:block text-sm text-gray-500 dark:text-gray-400">Run short lived jobs easily.</span>
@@ -494,9 +494,9 @@ function setHtml(id, html) {
 // still click-to-select.
 function commandBlock(command) {
   const copy = navigator.clipboard
-    ? `<button type="button" data-copy="${escapeHtml(command)}" class="shrink-0 rounded px-2 py-0.5 text-xs text-gray-500 hover:text-emerald-600 hover:bg-gray-200 dark:hover:bg-neutral-700">copy</button>`
+    ? `<button type="button" data-copy="${escapeHtml(command)}" class="shrink-0 rounded-sm px-2 py-0.5 text-xs text-gray-500 hover:text-emerald-600 hover:bg-gray-200 dark:hover:bg-neutral-700">copy</button>`
     : "";
-  return `<div class="flex items-center gap-2 rounded bg-gray-100 dark:bg-neutral-900 px-3 py-1.5">
+  return `<div class="flex items-center gap-2 rounded-sm bg-gray-100 dark:bg-neutral-900 px-3 py-1.5">
       <span class="text-gray-400 select-none">$</span>
       <code class="flex-1 select-all font-mono text-xs text-gray-800 dark:text-gray-200">${escapeHtml(command)}</code>
       ${copy}
@@ -516,7 +516,7 @@ document.addEventListener("click", (event) => {
 
 // A small colored pill for states and statuses, used in the run list and the details page.
 function statusBadge(status) {
-  return `<span class="${generateStatusColor(status)} inline-block min-w-[12ch] ring-1 ring-inset rounded-sm text-xs text-center px-2 py-1">${escapeHtml(status)}</span>`;
+  return `<span class="${generateStatusColor(status)} inline-block min-w-[12ch] ring-1 ring-inset rounded-xs text-xs text-center px-2 py-1">${escapeHtml(status)}</span>`;
 }
 
 // Who started a run, with a small tag for the token kind when it wasn't a person.

@@ -385,7 +385,7 @@ function variableValue(value) {
       <summary class="cursor-pointer list-none">
         <span class="mr-1 inline-block text-gray-400 group-open:rotate-90">▸</span><span class="group-open:hidden">${escapeHtml(firstLine.slice(0, 80))}…</span><span class="hidden group-open:inline text-gray-500 dark:text-gray-400">${text.length} characters</span>
       </summary>
-      <pre class="mt-1 max-h-96 overflow-auto rounded bg-gray-100 dark:bg-neutral-900 px-2 py-1.5 whitespace-pre-wrap break-all">${escapeHtml(text)}</pre>
+      <pre class="mt-1 max-h-96 overflow-auto rounded-sm bg-gray-100 dark:bg-neutral-900 px-2 py-1.5 whitespace-pre-wrap break-all">${escapeHtml(text)}</pre>
     </details>`;
 }
 
@@ -695,7 +695,7 @@ function renderTimeline(run, tasks) {
           const anchor = middle < 15 ? "left-0" : middle > 85 ? "right-0" : "left-1/2 -translate-x-1/2";
           return `<div class="group absolute inset-y-0 ${color} hover:z-10 hover:outline hover:outline-2 hover:outline-gray-900 dark:hover:outline-gray-100"
               style="left:${left}%;width:${width}%" aria-label="${escapeHtml(text)}">
-              <span class="pointer-events-none absolute bottom-full ${anchor} mb-1.5 hidden group-hover:block whitespace-nowrap rounded bg-gray-900 dark:bg-gray-100 px-1.5 py-0.5 text-xs text-white dark:text-gray-900">${escapeHtml(text)}</span>
+              <span class="pointer-events-none absolute bottom-full ${anchor} mb-1.5 hidden group-hover:block whitespace-nowrap rounded-sm bg-gray-900 dark:bg-gray-100 px-1.5 py-0.5 text-xs text-white dark:text-gray-900">${escapeHtml(text)}</span>
             </div>`;
         })
         .join("");

@@ -21,6 +21,9 @@ To run Gofer dev mode:
 - musl-gcc, from the `musl` package on Arch or `musl-tools` on Debian and Ubuntu. Every build of Gofer is a static
   binary (see `.cargo/config.toml`), so it can mount itself into tasks as the `gofer` CLI whatever their image is, and
   the C libraries it uses are compiled with musl. Binaries land in `target/x86_64-unknown-linux-musl/`.
+- [Tailwind's standalone CLI](https://github.com/tailwindlabs/tailwindcss/releases), which builds the web UI's CSS
+  without needing Node. The Makefile pins the version, since the built CSS is committed; if yours doesn't match,
+  `make run` stops and prints the commands to download and install the right one.
 
 ### Run from the Makefile
 
