@@ -29,6 +29,7 @@ http = "1.5"
 human-panic = "2.0"
 humantime = "2.4"
 hyper = { version = "1.11", features = ["server", "full"] }
+indicatif = "0.18"
 lazy-regex = "3.6"
 mime_guess = "2.0"
 oci-client = { version = "0.18", default-features = false, features = ["rustls-tls-no-provider"] }

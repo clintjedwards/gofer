@@ -20,6 +20,14 @@ examplePipelines/go/simple/simple
 examplePipelines/go/images/images
 examplePipelines/go/run_folder/run_folder
 
+# container binaries (from `go build` in each container dir); the Dockerfiles build their own
+containers/debug/fail/fail
+containers/debug/log/log
+containers/debug/wait/wait
+containers/extensions/cron/cron
+containers/extensions/github/github
+containers/extensions/interval/interval
+
 # The image the hurl tests use, unpacked by `make run-hurl-tests`
 gofer/tests/fixtures/
 

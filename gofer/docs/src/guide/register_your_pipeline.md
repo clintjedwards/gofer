@@ -23,11 +23,12 @@ same thing every time.
 You should have received a success message and some suggested commands:
 
 ```bash
- New pipeline 'simple' with 1 task(s): simple-task
+ New pipeline simple with 1 task
  ✓ simple-task  built in 1.2s
- ✓ Registered pipeline: [simple] 'Simple Pipeline' v1
-   View details of your pipeline: gofer fetch simple
-   Start a new run: gofer pipeline run simple
+ ✓ Registered simple v1 (Simple Pipeline)
+
+   See it:       gofer fetch simple
+   Start a run:  gofer pipeline run simple
 ```
 
 This task is only a base image and a command, so making its image doesn't need Docker. A task that copies files in or

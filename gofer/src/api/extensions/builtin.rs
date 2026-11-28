@@ -37,7 +37,7 @@ pub async fn store(api_state: &ApiState) {
             error!(
                 name,
                 error = format!("{e:#}"),
-                "Could not store one of Gofer's own extension images"
+                "Could not register built-in extension image"
             );
         }
     }
@@ -52,7 +52,7 @@ pub async fn store(api_state: &ApiState) {
     if let Err(e) = dropped {
         error!(
             error = format!("{e:#}"),
-            "Could not drop the extension images an earlier version of Gofer stored"
+            "Could not remove built-in extension images registered by an earlier version of Gofer"
         );
     }
 }
@@ -129,7 +129,7 @@ async fn store_one(
     )
     .await?;
 
-    info!(name, version, digest = %manifest, "Stored one of Gofer's own extension images");
+    info!(name, version, digest = %manifest, "Registered built-in extension image");
     Ok(())
 }
 

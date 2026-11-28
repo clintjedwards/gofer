@@ -15,8 +15,8 @@ use gofer_sdk::api::types;
 use polyfmt::{Format, print};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    io::IsTerminal,
     path::Path,
-    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -175,12 +175,19 @@ impl Cli {
             report::emulated();
         }
 
-        // The step each running build is on, and since when, for the status line.
-        let running: Mutex<BTreeMap<String, (String, Instant)>> = Mutex::new(BTreeMap::new());
+        let groups: Vec<Vec<&types::Task2>> = groups.into_values().collect();
+        let ids: Vec<Vec<String>> = (groups.iter())
+            .map(|tasks| tasks.iter().map(|task| task.id.clone()).collect())
+            .collect();
 
-        let builds = futures::stream::iter(groups.into_values())
-            .map(|tasks| {
-                let (builder, running) = (builder.as_ref(), &running);
+        // Tasks that build the same image share a line, named like `notify, scan`.
+        let lines = matches!(self.conf.output_format, OutputFormat::Spinner)
+            && std::io::stdout().is_terminal();
+        let progress = report::Progress::new(ids.iter().map(|ids| ids.join(", ")).collect(), lines);
+
+        let builds = futures::stream::iter(groups.into_iter().enumerate())
+            .map(|(build, tasks)| {
+                let (builder, progress) = (builder.as_ref(), &progress);
                 async move {
                     let first = tasks[0];
                     let files = &prepared[&first.id];
@@ -193,11 +200,7 @@ impl Cli {
                     };
 
                     let started = Instant::now();
-                    let set_step = |step: &str| {
-                        (running.lock().unwrap())
-                            .insert(first.id.clone(), (step.into(), Instant::now()));
-                    };
-                    set_step("starting");
+                    progress.started(build);
 
                     let result = builder::build(
                         builder,
@@ -205,13 +208,11 @@ impl Cli {
                         &files.sources,
                         &files.source_hash,
                         rebuild,
-                        set_step,
+                        |step| progress.step(build, step),
                     )
                     .await;
-                    running.lock().unwrap().remove(&first.id);
 
-                    let ids: Vec<String> = tasks.iter().map(|task| task.id.clone()).collect();
-                    (ids, started.elapsed(), result)
+                    (build, started.elapsed(), result)
                 }
             })
             .buffer_unordered(PARALLEL_BUILDS);
@@ -224,32 +225,27 @@ impl Cli {
         loop {
             tokio::select! {
                 next = builds.next() => {
-                    let Some((ids, took, result)) = next else {
+                    let Some((build, took, result)) = next else {
                         break;
                     };
 
                     match result {
                         Ok(image) => {
-                            report::built(&ids.join(", "), took);
-                            built.push((ids, image));
+                            progress.built(build, took);
+                            built.push((ids[build].clone(), image));
                         }
                         Err(e) => {
-                            report::failed(&ids.join(", "), &e);
+                            progress.failed(build, e);
                             failed += 1;
                         }
                     }
                 }
 
-                _ = ticker.tick() => {
-                    let running = running.lock().unwrap();
-                    let now = Instant::now();
-                    let steps: Vec<(&str, &str, Duration)> = (running.iter())
-                        .map(|(id, (step, since))| (id.as_str(), step.as_str(), now - *since))
-                        .collect();
-                    report::building(&steps);
-                }
+                _ = ticker.tick() => progress.tick(),
             }
         }
+
+        progress.finish();
 
         if failed > 0 {
             bail!("{failed} of the images couldn't be built, so nothing was registered");

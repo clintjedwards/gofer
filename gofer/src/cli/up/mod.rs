@@ -162,15 +162,13 @@ impl Cli {
         };
 
         match &current {
+            // Each task gets its own build line right after this, so they aren't listed here too.
             None => {
-                let task_ids: Vec<&str> =
-                    config.tasks.iter().map(|task| task.id.as_str()).collect();
-                println!(
-                    "New pipeline '{}' with {} task(s): {}",
-                    config.id,
-                    task_ids.len(),
-                    task_ids.join(", ")
-                );
+                let tasks = match config.tasks.len() {
+                    1 => "1 task".to_string(),
+                    count => format!("{count} tasks"),
+                };
+                println!("New pipeline {} with {tasks}", config.id.blue());
             }
             Some(current) => {
                 let changes = diff(&current_fields(current), &new_fields(&config, &hashes));
@@ -267,10 +265,10 @@ impl Cli {
             .pipeline;
 
         success!(
-            "Registered pipeline: [{}] '{}' {}",
+            "Registered {} {} ({})",
             response.config.pipeline_id.blue(),
-            response.config.name,
-            format!("v{}", response.config.version).magenta()
+            format!("v{}", response.config.version).magenta(),
+            response.config.name
         );
 
         if deploy {
@@ -314,12 +312,13 @@ impl Cli {
 }
 
 fn print_next_steps(pipeline_id: &str) {
+    println!();
     println!(
-        "  View details of your pipeline: {}",
+        "  See it:       {}",
         format!("gofer fetch {pipeline_id}").cyan()
     );
     println!(
-        "  Start a new run: {}",
+        "  Start a run:  {}",
         format!("gofer pipeline run {pipeline_id}").cyan()
     );
 }

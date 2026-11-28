@@ -13,8 +13,6 @@ production environment [here](https://gofer.clintjedwards.com/docs/ref/server_co
 This is really helpful for users and developers alike since it allows easy access to a runnable server to test pipelines
 against.
 
-Is this all I really need to do to edit this piece of shit for real
-
 ### You'll need to install the following first:
 
 To run Gofer dev mode:
@@ -143,10 +141,7 @@ The video shows up in two places, and each one gets it differently:
 
 ## Releasing
 
-A release is three things: a git tag, a GitHub release with the Linux binary attached, and the debug and tooling
-container images in `containers/` pushed to ghcr.io under the same version. Gofer's own extensions aren't pushed
-anywhere: their images and manifests are built into the binary, which stores the images as
-`gofer://<name>:<version>` when it starts.
+A release is three things: a git tag and a GitHub release with the Linux binary attached.
 
 ### Tools you'll need
 

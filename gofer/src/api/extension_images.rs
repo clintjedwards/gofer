@@ -3,7 +3,8 @@
 //! An extension's manifest names its image one of two ways: as an image in a registry, which Docker pulls, or as
 //! `gofer://<name>:<tag>`, an image stored in Gofer, which Gofer loads into Docker the same way it does a task's. Admins
 //! store them with `gofer extension image push`, which uploads them the same way `gofer up` uploads a task's image.
-//! Gofer's own extensions are stored from its binary every time it starts; see `api::extensions::builtin`.
+//! Gofer's own extension images are checked on every start and stored from its binary when they're missing or
+//! changed; see `api::extensions::builtin`.
 //!
 //! A name and tag is fixed once stored, unless it's replaced on purpose with `force`. Upgrading an extension means
 //! storing a new tag and pointing its manifest at it, so a reload shows the change and can still go back to the old one.
