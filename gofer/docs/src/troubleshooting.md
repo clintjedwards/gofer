@@ -68,12 +68,56 @@ There are a few avenues to debug extensions:
 
 ## Debugging Tasks
 
-When tasks aren't working quite right, it helps to have some simple tasks that you can use to debug. Gofer provides a
-few of these to aid in debugging.
+When tasks aren't working quite right, it helps to swap in a task simple enough that it can't be the problem. Any
+small image with a shell will do, with a script in place of the real work:
 
-| Name | Image                                  | Description                                                                                                                                                              |
-| ---- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| envs | ghcr.io/clintjedwards/gofer/debug/envs | Simply prints out all environment variables found                                                                                                                        |
-| fail | ghcr.io/clintjedwards/gofer/debug/fail | Purposely exits with a non-zero exit code. Useful for testing that pipeline failures or alerting works correctly.                                                        |
-| log  | ghcr.io/clintjedwards/gofer/debug/log  | Prints a couple paragraphs of log lines with 1 second in-between, useful as a container that takes a while to finish and testing that log following is working correctly |
-| wait | ghcr.io/clintjedwards/gofer/debug/wait | Wait a specified amount of time and then successfully exits.                                                                                                             |
+```go
+sdk.NewTask("debug", "alpine:3.22").
+    Script("printenv")
+```
+
+```rust
+Task::new("debug", "alpine:3.22").script("printenv")
+```
+
+| To check                               | Script                                                 |
+| -------------------------------------- | ------------------------------------------------------ |
+| What variables and secrets a task gets | `printenv`                                             |
+| That failures and alerts work          | `exit 1`                                               |
+| What a long running task looks like    | `sleep 60`                                             |
+| That following logs works              | `for i in $(seq 30); do echo "line $i"; sleep 1; done` |
+
+### Gofer's debug programs
+
+Gofer also has two small debug programs in
+[containers/debug](https://github.com/clintjedwards/gofer/tree/main/containers/debug). They aren't published as
+images, so a task builds one itself:
+
+| Program | What it does                                                                                            |
+| ------- | ------------------------------------------------------------------------------------------------------- |
+| `log`   | Prints `LOGS_HEADER`, then a couple of paragraphs a line at a time, 2 seconds apart, and exits          |
+| `wait`  | Waits for `WAIT_DURATION`, a Go duration like `20s`, and exits. It fails with code 42 if that's not set |
+
+`go install` downloads and compiles one in a run step, and `Keep` moves only the binary onto a small base, so the Go
+compiler isn't in the task's image:
+
+```go
+sdk.NewTask("debug-log", "golang:1").
+    Run("go install github.com/clintjedwards/gofer/containers/debug/log@latest").
+    Keep([]string{"/go/bin/log"}, "debian:13-slim").
+    Command("/go/bin/log").
+    Variables(map[string]string{"LOGS_HEADER": "Hello from the debug task"})
+```
+
+```rust
+Task::new("debug-log", "golang:1")
+    .run("go install github.com/clintjedwards/gofer/containers/debug/log@latest")
+    .keep(["/go/bin/log"], "debian:13-slim")
+    .command(vec!["/go/bin/log".into()])
+    .variables(vec![("LOGS_HEADER", "Hello from the debug task")])
+```
+
+For `wait`, swap `log` for `wait` in the paths and set `WAIT_DURATION`. Gofer only builds the task again when its
+config changes, so `@latest` is checked the first time and whenever you edit the task, not on every `gofer up`. The
+[example pipelines](https://github.com/clintjedwards/gofer/tree/main/examplePipelines) build both from the repo
+instead, with `Copy`, since they sit next to the source.

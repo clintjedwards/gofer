@@ -803,7 +803,7 @@ impl Task {
     ///
     /// ```
     /// # use gofer_sdk::config::Task;
-    /// let task = Task::new("run-cargo-test", "ghcr.io/clintjedwards/gofer/tools:rust")
+    /// let task = Task::new("run-cargo-test", "rust:1")
     ///     .description("Run cargo test command for workspace")
     ///     .script(r#"
     ///         cargo test

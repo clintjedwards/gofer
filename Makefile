@@ -231,56 +231,6 @@ check-docs-links:
 > cargo run --bin check_docs_links
 .PHONY: check-docs-links
 
-## build-containers: build the debug and tooling containers. Gofer's own extensions are built into it instead.
-build-containers: check-semver-included
-> @cd containers
-> echo -e "$(COLOR_BLUE)Building Debug Container Envs$(COLOR_END)"
-> docker build -f debug/envs/Dockerfile -t ghcr.io/clintjedwards/gofer/debug/envs:${SEMVER} .
-> docker tag ghcr.io/clintjedwards/gofer/debug/envs:${SEMVER} ghcr.io/clintjedwards/gofer/debug/envs:latest
-
-> echo -e "$(COLOR_BLUE)Building Debug Container Fail$(COLOR_END)"
-> docker build -f debug/fail/Dockerfile -t ghcr.io/clintjedwards/gofer/debug/fail:${SEMVER} .
-> docker tag ghcr.io/clintjedwards/gofer/debug/fail:${SEMVER} ghcr.io/clintjedwards/gofer/debug/fail:latest
-
-> echo -e "$(COLOR_BLUE)Building Debug Container Log$(COLOR_END)"
-> docker build -f debug/log/Dockerfile -t ghcr.io/clintjedwards/gofer/debug/log:${SEMVER} .
-> docker tag ghcr.io/clintjedwards/gofer/debug/log:${SEMVER} ghcr.io/clintjedwards/gofer/debug/log:latest
-
-> echo -e "$(COLOR_BLUE)Building Debug Container Wait$(COLOR_END)"
-> docker build -f debug/wait/Dockerfile -t ghcr.io/clintjedwards/gofer/debug/wait:${SEMVER} .
-> docker tag ghcr.io/clintjedwards/gofer/debug/wait:${SEMVER} ghcr.io/clintjedwards/gofer/debug/wait:latest
-
-> echo -e "$(COLOR_BLUE)Building Tooling Container Golang$(COLOR_END)"
-> docker build -f tools/Dockerfile_golang -t ghcr.io/clintjedwards/gofer/tools:golang .
-
-> echo -e "$(COLOR_BLUE)Building Tooling Container Rust$(COLOR_END)"
-> docker build -f tools/Dockerfile_rust -t ghcr.io/clintjedwards/gofer/tools:rust .
-
-## push-containers: push the debug and tooling containers to github
-push-containers: check-semver-included
-> @echo -e "$(COLOR_BLUE)Push Debug Env Container$(COLOR_END)"
-> docker push ghcr.io/clintjedwards/gofer/debug/envs:${SEMVER}
-> docker push ghcr.io/clintjedwards/gofer/debug/envs:latest
-
-> echo -e "$(COLOR_BLUE)Push Debug Fail Container$(COLOR_END)"
-> docker push ghcr.io/clintjedwards/gofer/debug/fail:${SEMVER}
-> docker push ghcr.io/clintjedwards/gofer/debug/fail:latest
-
-> echo -e "$(COLOR_BLUE)Push Debug Log Container$(COLOR_END)"
-> docker push ghcr.io/clintjedwards/gofer/debug/log:${SEMVER}
-> docker push ghcr.io/clintjedwards/gofer/debug/log:latest
-
-> echo -e "$(COLOR_BLUE)Push Debug Wait Container$(COLOR_END)"
-> docker push ghcr.io/clintjedwards/gofer/debug/wait:${SEMVER}
-> docker push ghcr.io/clintjedwards/gofer/debug/wait:latest
-
-> echo -e "$(COLOR_BLUE)Push Tooling Golang Container$(COLOR_END)"
-> docker push ghcr.io/clintjedwards/gofer/tools:golang
-
-> echo -e "$(COLOR_BLUE)Push Tooling Rust Container$(COLOR_END)"
-> docker push ghcr.io/clintjedwards/gofer/tools:rust
-
-
 ## help: prints this help message
 help:
 > @echo "Usage: "

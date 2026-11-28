@@ -1486,7 +1486,7 @@ mod tests {
     fn manifest_parses_generated_output() {
         let manifest = Manifest::parse(
             r#"
-image = "ghcr.io/clintjedwards/gofer/extensions/interval:0.11.0"
+image = "gofer://interval:0.11.0"
 documentation = "docs"
 
 [[config_params]]

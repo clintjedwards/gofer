@@ -20,8 +20,7 @@ examplePipelines/go/simple/simple
 examplePipelines/go/images/images
 examplePipelines/go/run_folder/run_folder
 
-# container binaries (from `go build` in each container dir); the Dockerfiles build their own
-containers/debug/fail/fail
+# container binaries (from `go build` in each container dir); every image builds these from source
 containers/debug/log/log
 containers/debug/wait/wait
 containers/extensions/cron/cron

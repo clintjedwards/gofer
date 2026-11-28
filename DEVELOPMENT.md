@@ -147,7 +147,7 @@ A release is three things: a git tag and a GitHub release with the Linux binary 
 
 - Rust (the toolchain is pinned in `rust-toolchain.toml`), musl-gcc (see [Dev Setup](#dev-setup)) and Go
 - [oapi-codegen](https://github.com/deepmap/oapi-codegen) and mdbook/mdbook-linkcheck (see the sections above)
-- Docker, logged in to ghcr.io with a token that has `write:packages`: `docker login ghcr.io -u <github user>`
+- Docker, to build the images of the extensions that Gofer carries
 - [release](https://github.com/clintjedwards/release), configured with a GitHub token (and an Anthropic key if you
   want it to draft the changelog) in `~/.release.toml`
 - [hurl](https://hurl.dev) and jq for the integration tests, which also use Docker to build the image their tasks run
@@ -187,16 +187,9 @@ Gofer is pre-1.0, so a breaking change bumps the minor version and anything else
    ```
 
 4. **Commit and push.** Use the commit message `[release] v0.12.0` and push it to main. Don't tag it yourself;
-   `release` does that in step 6, and it tags whatever main is on GitHub, so this has to be pushed first.
+   `release` does that in step 5, and it tags whatever main is on GitHub, so this has to be pushed first.
 
-5. **Build and push the debug and tooling container images**, which example pipelines and tasks use.
-
-   ```bash
-   make build-containers SEMVER=0.12.0
-   make push-containers SEMVER=0.12.0
-   ```
-
-6. **Create the GitHub release** with [release](https://github.com/clintjedwards/release), attaching the binary from
+5. **Create the GitHub release** with [release](https://github.com/clintjedwards/release), attaching the binary from
    step 2:
 
    ```bash

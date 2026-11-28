@@ -1,3 +1,3 @@
-module github.com/clintjedwards/gofer/debug/wait
+module github.com/clintjedwards/gofer/containers/debug/wait
 
-go 1.19
+go 1.26.0

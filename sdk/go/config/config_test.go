@@ -24,14 +24,16 @@ func ExampleNewPipeline_simple() {
 }
 
 func ExampleNewPipeline_dag() {
-	taskOne := NewTask("task-one", "ghcr.io/clintjedwards/gofer/debug/wait:latest").
+	taskOne := NewTask("task-one", "alpine:3.22").
 		Description("This task has no dependencies so it will run immediately").
-		Variables(map[string]string{"WAIT_DURATION": "20s"})
+		Variables(map[string]string{"WAIT_DURATION": "20"}).
+		Script(`sleep "$WAIT_DURATION"`)
 
-	dependsOnOne := NewTask("depends-on-one", "ghcr.io/clintjedwards/gofer/debug/log:latest").
+	dependsOnOne := NewTask("depends-on-one", "alpine:3.22").
 		Description("This task depends on the first task to finish  a successfull result."+
 			"This means that if the first task fails this task will not run.").
 		Variables(map[string]string{"LOGS_HEADER": "This string can be anything you want it to be"}).
+		Script(`echo "$LOGS_HEADER"`).
 		DependsOn(taskOne.ID, RequiredParentStatusSuccess)
 
 	dependsOnTwo := NewTask("depends-on-two", "docker.io/library/hello-world").
