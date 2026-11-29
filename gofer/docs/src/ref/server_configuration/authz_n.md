@@ -174,7 +174,9 @@ grants.
 Gofer also creates a few roles automatically:
 
 - `extension_<extension_id>`: given to each extension. It can use its own object store and read its own
-  subscriptions, start runs in any pipeline, read most pipeline information, and follow events.
+  subscriptions, start and cancel runs in any pipeline, read most pipeline information, and follow events. Its
+  grants are rewritten each time the extension starts, so an extension installed by an older Gofer gets whatever the
+  current version gives extensions.
 - `inject_api_token_<namespace_id>_<pipeline_id>`: given to tokens created by a pipeline's `inject_api_token` option.
   It can read and write its own pipeline's runs, objects, and configs, read pipelines in the `default` namespace and
   its own namespace, and follow events. It can also start runs of other pipelines whose config lists it in

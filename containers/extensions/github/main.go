@@ -9,11 +9,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
+	"maps"
 	"net/http"
-	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bradleyfalzon/ghinstallation/v2"
@@ -28,10 +29,10 @@ import (
 // https://docs.github.com/en/developers/apps/getting-started-with-apps/setting-up-your-development-environment-to-create-a-github-app#step-3-save-your-private-key-and-app-id
 const (
 	configAppID            = "app_id"
-	configAppInstallation  = "app_installation"
 	configAppKey           = "app_key"
 	configAppWebhookSecret = "app_webhook_secret"
 	configGoferURL         = "gofer_url"
+	configCheckPollSeconds = "check_poll_interval_seconds"
 )
 
 // Pipeline configuration parameters.
@@ -109,7 +110,20 @@ type extension struct {
 	// Where people reach Gofer's web UI, for linking check runs to their run. Empty means check runs get no link.
 	goferURL string
 
-	client *github.Client
+	// How often to check on a run that's being reported as a check.
+	checkPollInterval time.Duration
+
+	// The Github app's ID, for telling the app's own checks apart from other apps'.
+	appID int64
+
+	// Authenticates as the app itself. Calls about a repository have to be made as the installation that covers it,
+	// and each webhook names its installation, so per installation clients are built from this as events arrive.
+	appTransport *ghinstallation.AppsTransport
+
+	// Installation clients by installation ID. They're kept because each one caches its installation token, which
+	// is good for an hour; making a new client per event would mint a new token every time.
+	clientsMu sync.Mutex
+	clients   map[int64]*github.Client
 
 	// A mapping of event type to pipeline subscription. A single subscription could possibly
 	// be listening for multiple repositories.
@@ -119,17 +133,11 @@ type extension struct {
 	config extsdk.ExtensionSystemConfig
 }
 
-func newExtension() extension {
+func newExtension() *extension {
 	appIDStr := extsdk.GetConfigFromEnv(configAppID)
 	app, err := strconv.Atoi(appIDStr)
 	if err != nil {
 		log.Fatal().Err(err).Str(configAppID, appIDStr).Msg("malformed github app id")
-	}
-
-	installationStr := extsdk.GetConfigFromEnv(configAppInstallation)
-	installation, err := strconv.Atoi(installationStr)
-	if err != nil {
-		log.Fatal().Err(err).Str(configAppInstallation, installationStr).Msg("malformed github installation id")
 	}
 
 	key := []byte(extsdk.GetConfigFromEnv(configAppKey))
@@ -142,9 +150,18 @@ func newExtension() extension {
 		log.Fatal().Err(err).Str("env_var", configAppWebhookSecret).Msg("could not find required env var")
 	}
 
-	client, err := newGithubClient(int64(app), int64(installation), key)
+	appTransport, err := ghinstallation.NewAppsTransport(http.DefaultTransport, int64(app), key)
 	if err != nil {
-		log.Fatal().Err(err).Msg("could not init Github client")
+		log.Fatal().Err(err).Msg("could not init Github client; is the app key a valid PEM private key?")
+	}
+
+	checkApp(appTransport)
+
+	pollStr := extsdk.GetConfigFromEnv(configCheckPollSeconds)
+	pollSeconds, err := strconv.Atoi(pollStr)
+	if err != nil || pollSeconds < 1 {
+		log.Fatal().Str(configCheckPollSeconds, pollStr).
+			Msg("check poll interval must be a whole number of seconds, 1 or more")
 	}
 
 	config, err := extsdk.GetExtensionSystemConfig()
@@ -152,12 +169,15 @@ func newExtension() extension {
 		log.Fatal().Err(err).Msg("could not parse system configuration")
 	}
 
-	extension := extension{
-		webhookSecret: webhookSecret,
-		goferURL:      strings.TrimRight(extsdk.GetConfigFromEnv(configGoferURL), "/"),
-		client:        client,
-		config:        config,
-		subscriptions: map[string]map[string][]pipelineSubscription{},
+	extension := &extension{
+		webhookSecret:     webhookSecret,
+		goferURL:          strings.TrimRight(extsdk.GetConfigFromEnv(configGoferURL), "/"),
+		checkPollInterval: time.Duration(pollSeconds) * time.Second,
+		appID:             int64(app),
+		appTransport:      appTransport,
+		clients:           map[int64]*github.Client{},
+		config:            config,
+		subscriptions:     map[string]map[string][]pipelineSubscription{},
 	}
 
 	subscriptions, err := sdk.ListExtensionSubscriptions(config.ID, config.GoferHost, config.Secret, sdk.GoferAPIVersion0)
@@ -212,224 +232,150 @@ func (e *extension) Health(_ context.Context) *extsdk.HttpError {
 	return nil
 }
 
-func newGithubClient(app, installation int64, key []byte) (*github.Client, error) {
-	transport, err := ghinstallation.New(http.DefaultTransport, app, installation, key)
+// checkApp asks Github who the app is, so a wrong app ID or key stops the extension from starting and shows up in
+// `gofer extension list`, instead of surfacing much later when the first check run fails.
+//
+// It also warns about permissions and events the app is missing. Github doesn't send an app events it isn't
+// subscribed to and doesn't tell anyone it skipped them, so without this a pipeline just never runs. For example, an
+// app without the "Contents" permission can't subscribe to push events, so a pipeline subscribed to `push` waits
+// forever with nothing in any log.
+func checkApp(appTransport *ghinstallation.AppsTransport) {
+	client := github.NewClient(&http.Client{Transport: appTransport})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	app, resp, err := client.Apps.Get(ctx, "")
 	if err != nil {
-		return nil, err
-	}
-
-	client := github.NewClient(&http.Client{Transport: transport})
-	return client, nil
-}
-
-func (e *extension) reportRunToGithubAPI(sub pipelineSubscription, event *github.PullRequestEvent, runInfo sdk.StartRunResponse) {
-	log := log.With().Str("namespace_id", sub.namespace).Str("pipeline_id", sub.pipeline).
-		Str("pipeline_subscription_id", sub.extensionLabel).Logger()
-
-	owner := event.GetRepo().GetOwner().GetLogin()
-	repo := event.GetRepo().GetName()
-	headSHA := event.GetPullRequest().GetHead().GetSHA()
-
-	summary := github.String(fmt.Sprintf(
-		"Gofer has automatically run a pipeline in response to an event within this pull request:\n\n"+
-			"### Run Details\n"+
-			"- **Namespace**: `%s`\n"+
-			"- **Pipeline**: `%s`\n"+
-			"- **Subscription ID**: `%s`\n"+
-			"- **Run ID**: `#%d`\n"+
-			"### Helpful Resources\n"+
-			"- [GitHub Project](https://github.com/clintjedwards/gofer)\n"+
-			"- [Documentation](https://gofer.clintjedwards.com/docs/ref/extensions/provided/github.html)\n\n\n"+
-			"This pipeline is triggered automatically by events in the pull request. For further details, you can:\n"+
-			"- Check the logs and run history by running `gofer run get %s %d`.\n"+
-			"- Review the associated pipeline configuration by running `gofer pipeline get %s`.\n\n",
-		sub.namespace, sub.pipeline, sub.extensionLabel, runInfo.Run.RunId, sub.pipeline, runInfo.Run.RunId, sub.pipeline))
-
-	checkRun, _, err := e.client.Checks.CreateCheckRun(context.Background(), owner, repo, github.CreateCheckRunOptions{
-		Name:    fmt.Sprintf("%s", sub.extensionLabel),
-		HeadSHA: headSHA,
-		Output: &github.CheckRunOutput{
-			Title:   github.String(fmt.Sprintf("Run #%d | Namespace: %s | Pipeline: %s", runInfo.Run.RunId, sub.namespace, sub.pipeline)),
-			Summary: summary,
-		},
-		Status:    github.String("in_progress"),
-		StartedAt: &github.Timestamp{Time: time.Now()},
-	})
-	if err != nil {
-		log.Error().Err(err).Msg("could create check run")
-		return
-	}
-
-	goferClient, err := sdk.NewClientWithHeaders(e.config.GoferHost, e.config.Secret, sdk.GoferAPIVersion0)
-	if err != nil {
-		log.Error().Err(err).Msg("Could not establish Gofer client")
-		return
-	}
-
-	for {
-		resp, err := goferClient.GetRun(context.Background(), sub.namespace, sub.pipeline, runInfo.Run.RunId)
-		if err != nil {
-			log.Error().Err(err).Msg("could not get run")
-			time.Sleep(1 * time.Minute)
-			continue
-		}
-
-		if resp.StatusCode < 200 || resp.StatusCode > 299 {
-			log.Error().Int("status_code", resp.StatusCode).Msg("could not get run due to non-200 response")
-			time.Sleep(1 * time.Minute)
-			continue
-		}
-
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			log.Error().Err(err).Msg("could not get run; could not read getRun response body")
-			time.Sleep(1 * time.Minute)
-			continue
-		}
-
-		getRunResponse := sdk.GetRunResponse{}
-		if err := json.Unmarshal(body, &getRunResponse); err != nil {
-			log.Error().Err(err).Msg("could not parse response body while attempting to read get run response")
-			time.Sleep(1 * time.Minute)
-			continue
-		}
-
-		resp.Body.Close()
-
-		state, err := getRunResponse.Run.State.AsRunState3()
-		if err != nil {
-			log.Error().Err(err).Msg("could not parse run state")
-			time.Sleep(1 * time.Minute)
-			continue
-		}
-
-		if state != sdk.RunState3Complete {
-			time.Sleep(1 * time.Minute)
-			continue
-		}
-
-		status, err := getRunResponse.Run.Status.AsRunStatus0()
-		if err != nil {
-			log.Error().Err(err).Msg("could not parse run status")
-			time.Sleep(1 * time.Minute)
-			continue
-		}
-
-		log.Debug().Msgf("%v", status)
-
-		conclusion := "neutral"
-		switch fmt.Sprint(status) {
-		case fmt.Sprint(sdk.RunStatus0Unknown):
-			conclusion = "neutral"
-		case fmt.Sprint(sdk.RunStatus1Failed):
-			conclusion = "failure"
-		case fmt.Sprint(sdk.RunStatus2Successful):
-			conclusion = "success"
-		case fmt.Sprint(sdk.RunStatus3Cancelled):
-			conclusion = "cancelled"
-		case "skipped":
-			// Github treats its own "skipped" and "neutral" as passing, which would let a pull request merge without
-			// its required checks ever running.
-			conclusion = "cancelled"
-		}
-
-		// GoferHost is Gofer's address on the container network, which people on Github can't reach, so the link
-		// only exists when the operator tells us where the web UI lives.
-		var detailsURL *string
-		if e.goferURL != "" {
-			query := url.Values{
-				"namespace": {sub.namespace},
-				"pipeline":  {sub.pipeline},
-				"run":       {strconv.FormatInt(int64(runInfo.Run.RunId), 10)},
-			}
-			detailsURL = github.String(fmt.Sprintf("%s/run.html?%s", e.goferURL, query.Encode()))
-		}
-
-		// A run that was skipped, or cancelled while it was queued, never started.
-		started := getRunResponse.Run.Started
-		if started == 0 {
-			started = getRunResponse.Run.Ended
-		}
-
-		duration := formatDuration(int64(started), int64(getRunResponse.Run.Ended))
-
-		summary := github.String(fmt.Sprintf(
-			"Gofer has automatically run a pipeline in response to an event within this pull request:\n\n"+
-				"### Run Details\n"+
-				"- **Namespace**: `%s`\n"+
-				"- **Pipeline**: `%s`\n"+
-				"- **Subscription ID**: `%s`\n"+
-				"- **Run ID**: `#%d`\n"+
-				"- **Total Time**: `%s`\n"+
-				"- **Status**: `%s`\n"+
-				"- **State**: `%s`\n\n"+
-				"### Helpful Resources\n"+
-				"- [GitHub Project](https://github.com/clintjedwards/gofer)\n"+
-				"- [Documentation](https://gofer.clintjedwards.com/docs/ref/extensions/provided/github.html)\n\n\n"+
-				"This pipeline is triggered automatically by events in the pull request. For further details, you can:\n"+
-				"- Check the logs and run history by running `gofer run get %s %d`.\n"+
-				"- Review the associated pipeline configuration by running `gofer pipeline get %s`.\n\n",
-			sub.namespace, sub.pipeline, sub.extensionLabel, runInfo.Run.RunId, duration, status, state, sub.pipeline, runInfo.Run.RunId, sub.pipeline))
-
-		_, _, err = e.client.Checks.UpdateCheckRun(context.Background(), owner, repo, checkRun.GetID(), github.UpdateCheckRunOptions{
-			Name:        fmt.Sprintf("%s", sub.extensionLabel),
-			DetailsURL:  detailsURL,
-			Status:      github.String("completed"),
-			CompletedAt: &github.Timestamp{Time: time.Now()},
-			Conclusion:  github.String(conclusion),
-			Output: &github.CheckRunOutput{
-				Title:   github.String(fmt.Sprintf("Run #%d | Namespace: %s | Pipeline: %s", runInfo.Run.RunId, sub.namespace, sub.pipeline)),
-				Summary: summary,
-			},
-		})
-		if err != nil {
-			log.Error().Err(err).Msg("could not update check run")
-			time.Sleep(1 * time.Minute)
+		// Only a 401 or 404 means the ID or key is wrong. Anything else, like a network error, a Github outage, or
+		// being rate limited (which Github answers with a 403 or 429), will pass on its own, and refusing to start
+		// over it would leave pipelines without the extension until someone restarts it.
+		if resp == nil || (resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusNotFound) {
+			log.Warn().Err(err).Msg("could not check the app ID and key with Github; starting anyway")
 			return
 		}
 
-		return
+		log.Fatal().Err(err).Int("status_code", resp.StatusCode).Msg("Github rejected the app ID and private " +
+			"key; make sure app_id is the ID of the app the key was generated for")
+	}
+
+	log.Info().Str("app", app.GetSlug()).Str("url", app.GetHTMLURL()).Msg("authenticated with Github as app")
+
+	for _, warning := range missingAppSetup(app) {
+		log.Warn().Msg(warning)
 	}
 }
 
-// formatDuration takes a duration in milliseconds and converts it to a human-readable format
-func formatDuration(startMillis, endMillis int64) string {
-	duration := endMillis - startMillis
-	if duration < 0 {
-		return "Invalid time range"
+// missingAppSetup describes each permission and event the extension needs that the app doesn't have.
+func missingAppSetup(app *github.App) []string {
+	warnings := []string{}
+
+	permissions := app.GetPermissions()
+	required := []struct {
+		name   string
+		has    string
+		needs  string
+		effect string
+	}{
+		{"Checks", permissions.GetChecks(), "write", "runs won't be reported as checks"},
+		{"Contents", permissions.GetContents(), "read", "Github can't send push or release events"},
+		{"Pull requests", permissions.GetPullRequests(), "read", "Github can't send pull request events"},
 	}
 
-	// Convert duration to time.Duration
-	d := time.Duration(duration * int64(time.Millisecond))
-
-	milliseconds := duration % 1000
-	seconds := int64(d.Seconds())
-	switch {
-	case seconds == 0:
-		return fmt.Sprintf("%d millisecond%s", milliseconds, pluralize(milliseconds))
-	case seconds < 60:
-		if milliseconds > 0 {
-			return fmt.Sprintf("%d second%s %d millisecond%s", seconds, pluralize(seconds), milliseconds, pluralize(milliseconds))
+	for _, permission := range required {
+		// Write access includes read.
+		if permission.has == permission.needs || permission.has == "write" {
+			continue
 		}
-		return fmt.Sprintf("%d second%s", seconds, pluralize(seconds))
-	case seconds < 3600:
-		minutes := seconds / 60
-		return fmt.Sprintf("%d minute%s", minutes, pluralize(minutes))
-	case seconds < 86400:
-		hours := seconds / 3600
-		return fmt.Sprintf("%d hour%s", hours, pluralize(hours))
-	default:
-		days := seconds / 86400
-		return fmt.Sprintf("%d day%s", days, pluralize(days))
+
+		has := permission.has
+		if has == "" {
+			has = "none"
+		}
+
+		warnings = append(warnings, fmt.Sprintf("Github app needs %s access to %q (it has %s); %s",
+			permission.needs, permission.name, has, permission.effect))
 	}
+
+	subscribed := map[string]struct{}{}
+	for _, event := range app.Events {
+		subscribed[event] = struct{}{}
+	}
+
+	for _, event := range slices.Sorted(maps.Keys(handlers)) {
+		// Gofer's own event; Github sends it as pull_request.
+		if event == "pull_request_with_check" {
+			continue
+		}
+
+		if _, exists := subscribed[event]; !exists {
+			warnings = append(warnings, fmt.Sprintf("Github app isn't subscribed to %q events, so pipelines "+
+				"subscribed to them won't run; add it under the app's \"Subscribe to events\" settings", event))
+		}
+	}
+
+	return warnings
 }
 
-// Helper function to pluralize time units
-func pluralize(n int64) string {
-	if n == 1 {
-		return ""
+// fromSameRepository reports whether a pull request's branch lives in the repository it's opened against.
+//
+// Pull requests from forks have to be kept out because the webhook comes from the base repository, so it matches that
+// repository's subscriptions even though the code is someone else's. On a public repository anyone can open one, and
+// the pipeline would then build and run their code with the pipeline's secrets, since Github lets the base repository
+// fetch a pull request's commits through refs/pull/<number>/head. Pushing a branch to the repository itself takes write
+// access, so pull requests from its own branches are from people who could already change the code.
+//
+// Repositories are compared by ID so a renamed repository still matches itself. Github sends no head repository when
+// the fork has since been deleted, which counts as a fork.
+func fromSameRepository(event *github.PullRequestEvent) bool {
+	headID := event.GetPullRequest().GetHead().GetRepo().GetID()
+	baseID := event.GetPullRequest().GetBase().GetRepo().GetID()
+
+	return headID != 0 && headID == baseID
+}
+
+// releaseCommit returns the commit a release's tag points to. A draft release's tag isn't created until the release
+// is published, so drafts have no commit and get an empty string.
+func (e *extension) releaseCommit(event *github.ReleaseEvent) (string, error) {
+	if event.GetRelease().GetDraft() {
+		return "", nil
 	}
-	return "s"
+
+	installationID := event.GetInstallation().GetID()
+	if installationID == 0 {
+		return "", fmt.Errorf("the webhook didn't say which app installation it came from")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// The commits endpoint follows annotated tags through to their commit; the tag's own ref would point at the tag
+	// object instead. It takes tags as tags/<name>.
+	// https://docs.github.com/en/rest/commits/commits#get-a-commit
+	sha, _, err := e.installationClient(installationID).Repositories.GetCommitSHA1(ctx,
+		event.GetRepo().GetOwner().GetLogin(), event.GetRepo().GetName(),
+		"tags/"+event.GetRelease().GetTagName(), "")
+	if err != nil {
+		return "", err
+	}
+
+	return sha, nil
+}
+
+// installationClient returns a client that acts as the given installation of the app, making one the first time
+// an installation is seen.
+func (e *extension) installationClient(installationID int64) *github.Client {
+	e.clientsMu.Lock()
+	defer e.clientsMu.Unlock()
+
+	if client, exists := e.clients[installationID]; exists {
+		return client
+	}
+
+	transport := ghinstallation.NewFromAppsTransport(e.appTransport, installationID)
+	client := github.NewClient(&http.Client{Transport: transport})
+	e.clients[installationID] = client
+	return client
 }
 
 // matchSubscriptions returns all subscriptions with the proper event/repo/action combination.
@@ -597,12 +543,6 @@ var documentation = extsdk.Documentation{
 			Required:      true,
 		},
 		{
-			Key: configAppInstallation,
-			Documentation: "The ID of the app's installation on your account or organization. It's the number at the end of" +
-				" the installation's settings URL, and it's also included in every webhook payload.",
-			Required: true,
-		},
-		{
 			Key: configAppKey,
 			Documentation: "The Github app's private key in PEM format, exactly as Github gives it to you." +
 				" See: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps",
@@ -621,6 +561,14 @@ var documentation = extsdk.Documentation{
 			Documentation: "Where people reach Gofer's web UI, like https://gofer.example.com. When set, each check" +
 				" run links to its run's page in Gofer. When not, check runs have no link.",
 			Required: false,
+		},
+		{
+			Key: configCheckPollSeconds,
+			Documentation: "How often, in seconds, the extension checks on a run to keep its Github check up to date." +
+				" Checking only calls Gofer; Github is only called when something about the check changed, so this" +
+				" doesn't affect Github's rate limits.",
+			Required: false,
+			Default:  "5",
 		},
 	},
 }
@@ -694,6 +642,37 @@ func (e *extension) ExternalEvent(_ context.Context, request extsdk.ExternalEven
 		}
 	}
 
+	// Github sends a ping when a webhook is created, and again whenever someone redelivers it from the app's
+	// settings, which makes it the easy way to check that webhooks reach the extension.
+	if ping, ok := parsedPayload.(*github.PingEvent); ok {
+		log.Info().Int64("hook_id", ping.GetHookID()).Str("zen", ping.GetZen()).
+			Msg("received ping from Github; webhooks are reaching the extension")
+		return nil
+	}
+
+	// These are about checks the extension reported, like someone pressing re-run, rather than something to start
+	// runs for.
+	switch event := parsedPayload.(type) {
+	case *github.CheckRunEvent:
+		return e.handleCheckRunEvent(event)
+	case *github.CheckSuiteEvent:
+		return e.handleCheckSuiteEvent(event)
+	}
+
+	if event, ok := parsedPayload.(*github.PullRequestEvent); ok && !fromSameRepository(event) {
+		log.Info().Str("repository", event.GetRepo().GetFullName()).Int("pull_request", event.GetNumber()).
+			Str("head_repository", event.GetPullRequest().GetHead().GetRepo().GetFullName()).
+			Msg("ignoring pull request from a fork; only pull requests from branches in the repository start runs")
+		return nil
+	}
+
+	// Deleting a branch or tag is sent as a push with no commits, so there's nothing to build.
+	if event, ok := parsedPayload.(*github.PushEvent); ok && event.GetDeleted() {
+		log.Debug().Str("repository", event.GetRepo().GetFullName()).Str("ref", event.GetRef()).
+			Msg("ignoring push that deleted a ref")
+		return nil
+	}
+
 	handler, exists := handlers[github.WebHookType(req)]
 	if !exists {
 		// We don't return this as an error, because it is not an error on the Github side.
@@ -710,59 +689,77 @@ func (e *extension) ExternalEvent(_ context.Context, request extsdk.ExternalEven
 		}
 	}
 
-	for _, sub := range e.matchSubscriptions(github.WebHookType(req), repo, action) {
+	subscriptions := e.matchSubscriptions(github.WebHookType(req), repo, action)
+	if len(subscriptions) == 0 {
+		return nil
+	}
+
+	if event, ok := parsedPayload.(*github.ReleaseEvent); ok {
+		sha, err := e.releaseCommit(event)
+		if err != nil {
+			// Building a release from the wrong commit is worse than not building it. Failing the delivery shows it
+			// as failed on the app's Advanced page, where it can be redelivered once Github is reachable again.
+			log.Error().Err(err).Str("repository", repo).Str("tag", event.GetRelease().GetTagName()).
+				Msg("could not look up the commit for a release; not starting runs for it")
+			return &extsdk.HttpError{
+				StatusCode: http.StatusBadGateway,
+				Message:    fmt.Sprintf("Could not look up the commit for release tag: %v", err),
+			}
+		}
+
+		metadata["GOFER_EXTENSION_GITHUB_SHA"] = sha
+	}
+
+	for _, sub := range subscriptions {
 		log := log.With().Str("namespace_id", sub.namespace).Str("pipeline_id", sub.pipeline).
 			Str("pipeline_subscription_id", sub.extensionLabel).Logger()
 
-		client, err := sdk.NewClientWithHeaders(e.config.GoferHost, e.config.Secret, sdk.GoferAPIVersion0)
-		if err != nil {
-			log.Error().Err(err).Msg("Could not establish Gofer client")
-			continue
-		}
-
-		resp, err := client.StartRun(context.Background(), sub.namespace, sub.pipeline, sdk.StartRunRequest{
-			Variables: metadata,
-		})
+		runID, err := e.startRun(sub, metadata)
 		if err != nil {
 			log.Error().Err(err).Msg("could not start new run")
 			continue
 		}
-		defer resp.Body.Close()
 
-		if resp.StatusCode < 200 || resp.StatusCode > 299 {
-			log.Error().Int("status_code", resp.StatusCode).Msg("could not start new run; received non 2xx status code")
-			continue
-		}
-
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			log.Error().Err(err).Msg("could not read response body while attempting to start run")
-			continue
-		}
-
-		startRunResponse := sdk.StartRunResponse{}
-		if err := json.Unmarshal(body, &startRunResponse); err != nil {
-			log.Error().Err(err).Msg("could not parse response body while attempting to read start run response")
-			continue
-		}
-
-		log.Debug().Int64("run_id", int64(startRunResponse.Run.RunId)).Msg("started new run for github webhook")
+		log.Debug().Uint64("run_id", runID).Msg("started new run for github webhook")
 
 		// Special case for pipeline subscriptions that are 'pull_request_with_check' since they need special reporting.
 		if sub.event == "pull_request_with_check" {
 			// We don't check for ok here because it is already checked by the handlers func.
 			event := parsedPayload.(*github.PullRequestEvent)
 
-			go e.reportRunToGithubAPI(sub, event, startRunResponse)
+			go e.reportRunToGithubAPI(sub, pullRequestCheckTarget(event), runID)
 		}
 	}
 
 	return nil
 }
 
+// startRun starts a run of the subscription's pipeline and returns its ID.
+func (e *extension) startRun(sub pipelineSubscription, variables map[string]string) (uint64, error) {
+	client, err := sdk.NewClientWithHeaders(e.config.GoferHost, e.config.Secret, sdk.GoferAPIVersion0)
+	if err != nil {
+		return 0, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	started := struct {
+		Run struct {
+			RunID uint64 `json:"run_id"`
+		} `json:"run"`
+	}{}
+
+	resp, err := client.StartRun(ctx, sub.namespace, sub.pipeline, sdk.StartRunRequest{Variables: variables})
+	if err := decodeGoferResponse(resp, err, &started); err != nil {
+		return 0, err
+	}
+
+	return started.Run.RunID, nil
+}
+
 func main() {
 	extsdk.Run(documentation, func() extsdk.ExtensionServiceInterface {
-		extension := newExtension()
-		return &extension
+		return newExtension()
 	})
 }

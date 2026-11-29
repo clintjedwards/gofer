@@ -131,6 +131,34 @@ finishes at which time it reflects a summary about what it did.
 - It would be cool to get at least one other secret store implementation like Vault.
   - For an extension like vault we manage the read and write in the same way we would for bolt. So vault gives us a
     prefix path and we essentially just used that prefix path to store secrets.
+- Secret run variables, so whoever starts a run can hand its tasks a value without it being stored in plain text.
+  Run variables are saved as-is and returned by the API to anyone who can read the run. The motivating case is the
+  GitHub extension passing a short-lived installation token, so pipelines can clone private repos without a deploy
+  key. The plan:
+  - `StartRunRequest` gets `secret_variables` next to `variables`, with the same key rules and protected keys, and a
+    key can't be in both.
+  - The values are only ever kept in memory, never written to storage, so there's nothing to clean up or leak later.
+    Gofer holds them in a map keyed by run until the run ends. They can't just be filled in when the run starts,
+    since a task's container only starts once its parents finish, which can be well into the run.
+  - The run's variables get a reference, `run_secret{{KEY}}`, so the run page shows which variables were secret but
+    not their values. It's filled in from the in-memory map when a task's container starts, like
+    `pipeline_secret{{}}`, using the run ID of the task being started, so a run can only read its own. Anywhere
+    outside a run (like subscription settings) it's an error.
+  - There's no way to rerun with the same secrets, and that's on purpose. Something like a short-lived token would
+    have expired by then anyway, so a rerun should start fresh from wherever the run came from, like the GitHub
+    extension's re-run button.
+  - `GOFER_TOKEN` stays as it is. It lasts three weeks and has to keep working across restarts, so it can't live
+    in memory.
+  - `gofer run start` gets a `--secret-variable KEY` flag that prompts for the value, keeping it out of shell
+    history, so people starting runs by hand can use it too.
+  - Shortcoming, maybe we can fix this somehow: the values don't survive Gofer restarting. Queued and running runs
+    are recovered after a restart, but their secrets are gone, so the tasks that haven't started yet have to fail
+    with a reason like "Gofer restarted, and secret variables are only kept in memory; start a new run". The
+    `run_secret{{}}` references tell Gofer which runs are affected. `gofer service drain` (above) would keep upgrades
+    from hitting this.
+- Deleting a pipeline leaves its secret values in the secret store. The `secret_store_pipeline_keys` rows cascade away
+  with the pipeline, but nothing deletes the values they pointed to. That covers pipeline secrets and the
+  `inject_api_token` token's secret.
 
 ### ObjectStore
 

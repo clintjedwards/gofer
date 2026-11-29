@@ -435,6 +435,30 @@ async fn start_extension(
         .await
         .map_err(|err| anyhow!("Could not insert token into storage; {:#?}", err))?;
 
+    // An extension's role is written when it's installed, but its grants come from code. Rewriting them on every
+    // start, which includes `gofer extension reload` and Gofer starting up, is how an extension installed by an older
+    // Gofer gets what this version gives extensions; otherwise it would keep the grants it was installed with, like
+    // lacking the permission to cancel runs.
+    let role: storage::roles::Role = extension_role(&registration.extension_id)
+        .try_into()
+        .map_err(|err| anyhow!("Could not serialize the extension's role; {:#?}", err))?;
+
+    storage::roles::update(
+        &mut tx,
+        &role.id,
+        storage::roles::UpdatableFields {
+            description: Some(role.description),
+            grants: Some(role.grants),
+        },
+    )
+    .await
+    .map_err(|err| {
+        anyhow!(
+            "Could not update the extension's role in storage; {:#?}",
+            err
+        )
+    })?;
+
     storage::extension_registrations::update(
         &mut tx,
         &registration.extension_id,
@@ -1366,12 +1390,14 @@ pub fn extension_role(extension_id: &str) -> Role {
                 actions: vec![Action::Read, Action::Write, Action::Delete],
             }],
             namespaces: vec![
-                // Allow extensions to start runs.
+                // Allow extensions to start runs, and cancel them, like when someone presses cancel on a Github
+                // check. Deleting a run is how Gofer's API cancels one. Extensions can already start runs anywhere,
+                // so being able to stop them doesn't let them reach anything new.
                 NamespaceGrant {
                     namespace: ".*".into(),
                     pipeline: None,
                     resources: vec![NamespaceResource::Runs],
-                    actions: vec![Action::Read, Action::Write],
+                    actions: vec![Action::Read, Action::Write, Action::Delete],
                 },
                 // Provide read to most resources so that extensions can be somewhat useful. The decision here on
                 // where to provide access is quite difficult, but we went with a more open model assuming that the

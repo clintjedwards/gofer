@@ -66,6 +66,45 @@ gofer pipeline subscribe simple github run-tests \
     -s "repository=clintjedwards/experimental" \
     -s "event_filter=pull_request_with_check/opened,synchronize,reopened"
 ```
+
+### Pull requests from forks
+
+Pull requests only start runs when their branch is in the repository itself. Pull requests from forks are ignored,
+and the extension logs that it skipped them.
+
+A pull request from a fork still sends its webhook from your repository, so without this anyone could open one on a
+public repository and have your pipeline run their code with your pipeline's secrets. Pushing a branch to the
+repository takes write access, so pull requests from its own branches come from people who could already change the
+code.
+
+### Checks on pull requests
+
+Subscribing to `pull_request_with_check` instead of `pull_request` reports each run back to the pull request as a
+Github check, named after the subscription. It follows the run from start to finish:
+
+- **Queued** while the run waits to start.
+- **In progress** once it starts, with a table of its tasks that fills in as each one finishes, like
+  `Run #12 is running: 2 of 5 tasks done`.
+- **Done** when the run ends, passing or failing with it. A run that was cancelled or skipped shows as cancelled, since
+  Github would count a skipped check as passing and let a pull request that requires it merge.
+
+When a task fails, the check includes the last 50 lines of its output, so you can see what went wrong without leaving
+Github. If [`gofer_url`](#extension-configuration) is set, the check's "Details" link opens the run in Gofer.
+
+The extension checks on the run every few seconds (see `check_poll_interval_seconds`), but only calls Github when
+something about the check changed, which is a handful of times per run.
+
+Checks have the buttons you'd expect. Github only shows them to people with write access to the repository.
+
+- **Cancel run**, on the check's page while the run is queued or going, cancels the run in Gofer. The check then
+  shows as cancelled.
+- **Re-run** on a finished check, or **Re-run all checks** for the commit, starts a new run of the same commit with
+  the same variables, and reports it as a new check in the old one's place. The subscription has to still exist; a
+  check from a subscription that's since been removed can't start runs.
+
+If the extension restarts while a run is going, for example because Gofer restarted, it stops following that run and
+the check stays in progress. Starting a new run gives the pull request a new check.
+
 ## Extension Configuration
 
 The Github extension isn't installed by default. It requires a
@@ -75,10 +114,10 @@ The Github extension isn't installed by default. It requires a
 | Key                | Default  | Secret | Description                                                                                                                                         |
 | ------------------ | -------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | app_id             | Required | no     | The Github app's ID, shown on the app's settings page.                                                                                              |
-| app_installation   | Required | no     | The ID of the app's installation on your account or organization. See [finding the installation ID](#2-find-the-installation-id) below.           |
 | app_key            | Required | yes    | The Github app's private key in PEM format, exactly as Github gives it to you.                                                                      |
 | app_webhook_secret | Required | yes    | The webhook secret set on the Github app. Gofer uses it to verify that webhooks really came from Github. It should be a long, random string.        |
 | gofer_url          |          | no     | Where people reach Gofer's web UI, like `https://gofer.example.com`. When set, each check run links to its run's page in Gofer. When not, check runs have no link. |
+| check_poll_interval_seconds | 5 | no | How often, in seconds, the extension checks on a run to keep its [check](#checks-on-pull-requests) up to date. Checking only calls Gofer; Github is only called when something about the check changed, so this doesn't affect Github's rate limits. |
 
 Secret settings must be [global secret references](../index.html#secrets) like `global_secret{{github-app-key}}`.
 
@@ -89,7 +128,6 @@ Secret settings must be [global secret references](../index.html#secrets) like `
 id = "github"
 [extensions.install.settings]
 app_id = "112348"
-app_installation = "99560091"
 app_key = "global_secret{{github-app-key}}"
 app_webhook_secret = "global_secret{{github-app-webhook-secret}}"
 gofer_url = "https://gofer.example.com"
@@ -109,25 +147,78 @@ gofer_url = "https://gofer.example.com"
 Due to the nature of Github's API and webhooks, you'll need to first set up a new Github app to use with Gofer's Github
 extension. Once this app has been set up, you'll have everything you need to configure the extension.
 
-Here is a quick and dirty walkthrough on the important parts of setting up the Github application.
+#### 1. Create the Github app
 
-#### 1. Create a new Github application:
+Fill this in and it opens Github's "Register new GitHub App" page with the webhook, permissions, and events already set.
 
-[Github's documentation](https://docs.github.com/en/developers/apps/building-github-apps/creating-a-github-app) will be
-the most up to date and relevant so please see their walkthrough.
+<form id="github-app-form" class="github-app-form">
+  <label>App name
+    <input name="app_name" required placeholder="Gofer (example.com)">
+  </label>
+  <small>Github app names are unique across all of Github, so add something that's yours.</small>
+  <label>Gofer's external events address
+    <input name="events_address" type="url" required placeholder="https://gofer.example.com:8081">
+  </label>
+  <small>Where Github can reach Gofer's <a href="../../server_configuration/external_events.html">external events</a>
+  listener. The webhook goes to <code>/api/external/github</code> on it.</small>
+  <label>Organization
+    <input name="org" placeholder="Leave empty to create the app on your personal account">
+  </label>
+  <button type="submit">Open Github</button>
+</form>
 
-On the configuration page for the new Github application the following should be noted:
+<script>
+  // Github fills in the new app form from URL parameters; everything except the webhook secret can be set this way.
+  // https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-using-url-parameters
+  document.getElementById("github-app-form").addEventListener("submit", function (event) {
+    event.preventDefault();
+    const fields = event.target.elements;
 
-- **APP ID**: Take note of the id; it will be used later for extension configuration.
-- **Webhook URL**: Should be the address of your Gofer's external extension instance and pointing to the events/github
-  endpoint:
+    const org = fields["org"].value.trim();
+    const base = org
+      ? "https://github.com/organizations/" + encodeURIComponent(org) + "/settings/apps/new"
+      : "https://github.com/settings/apps/new";
 
-  `ex: https://mygoferinstance.yourdomain.com/external/github`
+    const params = new URLSearchParams({
+      name: fields["app_name"].value.trim(),
+      description: "Runs Gofer pipelines on Github events and reports their results as checks.",
+      url: "https://gofer.clintjedwards.com",
+      public: "false",
+      webhook_active: "true",
+      webhook_url: fields["events_address"].value.trim().replace(/\/+$/, "") + "/api/external/github",
+      checks: "write",
+      contents: "read",
+      pull_requests: "read",
+      metadata: "read",
+    });
+    for (const githubEvent of ["push", "pull_request", "release"]) {
+      params.append("events[]", githubEvent);
+    }
 
-- **Webhook Secret**: Make this a secure, long, random string of characters and note it for future extension
-  configuration.
-- **Private Keys**: Generate a private key and keep the `.pem` file Github gives you; you'll store it in Gofer's
-  secret store in step 3.
+    window.open(base + "?" + params.toString(), "_blank", "noopener");
+  });
+</script>
+
+Then, on Github's page:
+
+- **Webhook secret**: Github doesn't let a link fill this in. Use a long random string, like the output of
+  `openssl rand -hex 32`, and keep it for step 3.
+- Click **Create GitHub App**.
+- **App ID**: Shown at the top of the new app's settings page. You'll need it in step 4.
+- **Private keys**: Click "Generate a private key" and keep the `.pem` file Github gives you for step 3.
+
+These are the permissions and events the link sets, in case you'd rather fill in the form yourself or check an
+existing app:
+
+| Permission    | Access         | Why                                                         |
+| ------------- | -------------- | ----------------------------------------------------------- |
+| Checks        | Read and write | Reports runs as checks on the commit they ran for.          |
+| Contents      | Read-only      | Github only sends push and release events with this.        |
+| Pull requests | Read-only      | Github only sends pull request events with this.            |
+| Metadata      | Read-only      | Every Github app has this; Github adds it if you don't.     |
+
+Subscribe to the **Push**, **Pull request**, and **Release** events. Those are the
+[events the extension supports](#events).
 
 <div class="box note">
   <div class="text">
@@ -140,26 +231,17 @@ On the configuration page for the new Github application the following should be
   </div>
 </div>
 
-#### 2. Find the installation ID
+#### 2. Install the app
 
 Once the Github application has been created,
-[install it.](https://docs.github.com/en/developers/apps/managing-github-apps/installing-github-apps) This will give you
-an opportunity to configure the permissions and scope of the Github application. It is recommended that you give
-read-only permissions to any permissions that might include webhooks and read-write for `code-suite` and `code-runs`.
+[install it](https://docs.github.com/en/developers/apps/managing-github-apps/installing-github-apps) on the account or
+organization that owns the repositories you want Gofer to build. "Install App" is in the sidebar of the app's settings
+page. Choosing only the repositories you have pipelines for keeps the app's access to a minimum.
 
-You might also utilize this Github App to perform other actions within Github with either other extensions or your own
-pipeline jobs. Remember to allow the correct permissions for all use cases.
-
-The installation ID is unfortunately hidden in an event that gets sent once the Github app has been created and
-installed. You can find it by navigating to the settings page for the Github application and then viewing it in the
-"Recent Deliveries" page.
-
-> 🪧 These recent deliveries only last a short amount of time, so if you take a while to check on them, they might not
-> exist anymore. If that has happened you should be able to create another event and that will create another recent
-> delivery.
-
-![Recent Deliveries](../../../assets/github-apps-recent-deliveries.png)
-![Installation webhook event](../../../assets/github-apps-installation-id.png)
+Every webhook says which installation it came from, so one app can be installed on as many accounts and organizations
+as you like and Gofer doesn't need to be told about them. Github only lets you install an app outside the account that
+owns it if the app's "Where can this GitHub App be installed?" setting is "Any account". Webhooks from repositories no
+pipeline subscribes to are ignored.
 
 #### 3. Store the secrets
 
@@ -173,7 +255,7 @@ gofer secret global put github-app-webhook-secret
 
 #### 4. Add the extension to Gofer's config
 
-Add an `[[extensions.install]]` entry like the [example above](#example), with your app ID and installation ID and
+Add an `[[extensions.install]]` entry like the [example above](#example), with your app ID and
 references to the two secrets. github comes with Gofer, so it doesn't need a `manifest`.
 
 `gofer extension manifest github` prints this block for you, with every setting documented.
@@ -187,33 +269,76 @@ gofer extension reload
 Gofer shows the extension it's about to install and its settings; confirm, and it starts. If it doesn't,
 `gofer extension list` shows why and `gofer extension logs github` shows what the extension itself reported.
 
+When it starts, the extension checks the app ID and private key with Github and won't start if Github rejects them.
+Its logs then show which app it signed in as, plus a warning for each permission or event from
+[step 1](#1-create-the-github-app) the app is missing. Github silently skips events an app isn't subscribed to, so
+those warnings are the only sign of why a pipeline never runs.
+
+To check that Github's webhooks reach Gofer, open the app's settings, go to **Advanced**, and redeliver the `ping`
+under "Recent Deliveries". `gofer extension logs github` should show `received ping from Github`. Github sent that ping
+when you created the app, before the extension was running, so it's normal for that first delivery to show as failed.
+
 ## Events
 
-Gofer's extensions have the ability to pass along event specific information in the form of environment variables that
-get injected into each container's run. Most of these variables are pulled from the webhook request that comes in.
+The extension starts runs on `push`, `pull_request`, and `release` events, and passes details about the event to every
+task in the run as environment variables. Most of them come straight from
+[the event's webhook payload](https://docs.github.com/en/webhooks/webhook-events-and-payloads).
 
-Below is a breakdown of the environment variables that are passed to a run based on the event that was generated. You
-can find more information about the format the variables will be in by
-[referencing the payloads for the event](https://docs.github.com/en/developers/webhooks-and-events/webhooks/webhook-events-and-payloads).
+Pushes that delete a branch or tag don't start runs, since there's nothing to build.
 
-Events below are the only events that are supported.
+### Variables for every event
 
-| Event                    | Metadata                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| pull_request             | "GOFER_EXTENSION_GITHUB_EVENT" <br/>"GOFER_EXTENSION_GITHUB_ACTION"<br/>"GOFER_EXTENSION_GITHUB_PULLREQUEST_HEAD_REF"<br/>"GOFER_EXTENSION_GITHUB_REPOSITORY"<br/>"GOFER_EXTENSION_GITHUB_PULLREQUEST_HEAD_SHA"<br/>"GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_USERNAME"<br/>"GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_EMAIL"<br/>"GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_NAME"<br/>                                                                       |
-| pull_request_with_check  | "GOFER_EXTENSION_GITHUB_EVENT" <br/>"GOFER_EXTENSION_GITHUB_ACTION"<br/>"GOFER_EXTENSION_GITHUB_PULLREQUEST_HEAD_REF"<br/>"GOFER_EXTENSION_GITHUB_REPOSITORY"<br/>"GOFER_EXTENSION_GITHUB_PULLREQUEST_HEAD_SHA"<br/>"GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_USERNAME"<br/>"GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_EMAIL"<br/>"GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_NAME"<br/>                                                                       |                                                                                                                                                                                                                                                                        |
-| push                     | "GOFER_EXTENSION_GITHUB_EVENT":<br/>"GOFER_EXTENSION_GITHUB_ACTION"<br/>"GOFER_EXTENSION_GITHUB_REF"<br/>"GOFER_EXTENSION_GITHUB_REPOSITORY"<br/>"GOFER_EXTENSION_GITHUB_HEAD_COMMIT_ID"<br/>"GOFER_EXTENSION_GITHUB_HEAD_COMMIT_AUTHOR_NAME"<br/>"GOFER_EXTENSION_GITHUB_HEAD_COMMIT_AUTHOR_EMAIL"<br/>"GOFER_EXTENSION_GITHUB_HEAD_COMMIT_AUTHOR_USERNAME"<br />"GOFER_EXTENSION_GITHUB_HEAD_COMMIT_COMMITTER_NAME"<br />"GOFER_EXTENSION_GITHUB_HEAD_COMMIT_COMMITTER_EMAIL"<br />"GOFER_EXTENSION_GITHUB_HEAD_COMMIT_COMMITTER_USERNAME"<br />|
-| release                  | "GOFER_EXTENSION_GITHUB_ACTION"<br/>"GOFER_EXTENSION_GITHUB_REPOSITORY"<br/>"GOFER_EXTENSION_GITHUB_RELEASE_TAG_NAME"<br/>"GOFER_EXTENSION_GITHUB_RELEASE_TARGET_COMMITISH"<br/>"GOFER_EXTENSION_GITHUB_RELEASE_AUTHOR_LOGIN"<br/>"GOFER_EXTENSION_GITHUB_RELEASE_CREATED_AT"<br/>"GOFER_EXTENSION_GITHUB_RELEASE_PUBLISHED_AT"                                                                                                                                |
+These are set the same way whichever event started the run, so a pipeline that runs on more than one event can check
+out its code without caring which one it was:
 
-<div class="box note">
-  <div class="text">
-  <strong>Note:</strong>
+```bash
+git fetch --depth 1 "$GOFER_EXTENSION_GITHUB_CLONE_URL" "$GOFER_EXTENSION_GITHUB_SHA"
+git checkout FETCH_HEAD
+```
 
-  <p>The event <code>pull_request_with_check</code> is a special event not found within the Github API. It's primarily
-  to be used when the subscriber wants to report the job status back to the pull request based on the result of the job
-  started</p>
-  </div>
-</div>
+Private repositories need credentials to clone. A
+[deploy key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys)
+works well: add the public half to the repository as a read-only deploy key, store the private half as a pipeline
+secret, and give the task a variable that
+[pulls from that secret](../../pipeline_configuration/tasks.html#using-secrets-and-objects-in-variables), like
+`DEPLOY_KEY = pipeline_secret{{github-deploy-key}}`. Then clone over SSH:
+
+```bash
+printf '%s\n' "$DEPLOY_KEY" > /tmp/deploy_key && chmod 600 /tmp/deploy_key
+export GIT_SSH_COMMAND="ssh -i /tmp/deploy_key -o StrictHostKeyChecking=accept-new"
+git fetch --depth 1 "git@github.com:$GOFER_EXTENSION_GITHUB_REPOSITORY.git" "$GOFER_EXTENSION_GITHUB_SHA"
+git checkout FETCH_HEAD
+```
+
+| Variable                            | Description                                                                          |
+| ----------------------------------- | ------------------------------------------------------------------------------------ |
+| `GOFER_EXTENSION_GITHUB_EVENT`      | `push`, `pull_request`, or `release`.                                                |
+| `GOFER_EXTENSION_GITHUB_ACTION`     | The event's action, like `opened` or `published`. Empty for pushes.                  |
+| `GOFER_EXTENSION_GITHUB_REPOSITORY` | The repository, like `clintjedwards/gofer`.                                           |
+| `GOFER_EXTENSION_GITHUB_CLONE_URL`  | The repository's HTTPS clone URL.                                                    |
+| `GOFER_EXTENSION_GITHUB_SHA`        | The commit to build. See below for what it is for each event.                       |
+| `GOFER_EXTENSION_GITHUB_REF`        | The full ref, like `refs/heads/main` or `refs/tags/v1.0.0`.                          |
+| `GOFER_EXTENSION_GITHUB_BRANCH`     | The branch name, like `main`. Empty when the ref is a tag.                           |
+
+What the commit and ref are for each event:
+
+- **push**: The newest commit pushed, and the branch or tag pushed to.
+- **pull_request**: The newest commit on the pull request's branch, and that branch. Branches can move after the event
+  is sent, so build from `GOFER_EXTENSION_GITHUB_SHA` rather than the branch to test exactly what the event was for.
+- **release**: The commit the release's tag points to, and the tag. The commit is looked up from Github when the event
+  arrives; if that fails no runs start, and the delivery shows as failed on the app's Advanced settings page, where it
+  can be redelivered. Draft releases have no tag yet, so their commit is empty.
+
+### Variables for each event
+
+| Event        | Variables                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| pull_request | `GOFER_EXTENSION_GITHUB_PULLREQUEST_HEAD_REF`<br/>`GOFER_EXTENSION_GITHUB_PULLREQUEST_HEAD_SHA`<br/>`GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_USERNAME`<br/>`GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_EMAIL`<br/>`GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_NAME`                                                                                                                                                                          |
+| push         | `GOFER_EXTENSION_GITHUB_HEAD_COMMIT_ID`<br/>`GOFER_EXTENSION_GITHUB_HEAD_COMMIT_AUTHOR_NAME`<br/>`GOFER_EXTENSION_GITHUB_HEAD_COMMIT_AUTHOR_EMAIL`<br/>`GOFER_EXTENSION_GITHUB_HEAD_COMMIT_AUTHOR_USERNAME`<br/>`GOFER_EXTENSION_GITHUB_HEAD_COMMIT_COMMITTER_NAME`<br/>`GOFER_EXTENSION_GITHUB_HEAD_COMMIT_COMMITTER_EMAIL`<br/>`GOFER_EXTENSION_GITHUB_HEAD_COMMIT_COMMITTER_USERNAME`                                                        |
+| release      | `GOFER_EXTENSION_GITHUB_RELEASE_TAG_NAME`<br/>`GOFER_EXTENSION_GITHUB_RELEASE_TARGET_COMMITISH`<br/>`GOFER_EXTENSION_GITHUB_RELEASE_AUTHOR_LOGIN`<br/>`GOFER_EXTENSION_GITHUB_RELEASE_CREATED_AT`<br/>`GOFER_EXTENSION_GITHUB_RELEASE_PUBLISHED_AT`                                                                                                                                                                                          |
+
+`pull_request_with_check` isn't a Github event. It starts runs on `pull_request` events, sets the same variables, and
+[reports each run as a check](#checks-on-pull-requests).
 
 
 
@@ -230,5 +355,40 @@ Events below are the only events that are supported.
 
 .danger {
     border-left: 5px solid #FF6961;
+}
+
+.github-app-form {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-width: 480px;
+    margin: 16px 0;
+    padding: 12px 15px;
+    border-left: 5px solid #0074d9;
+}
+
+.github-app-form label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 6px;
+    font-weight: bold;
+}
+
+.github-app-form input {
+    padding: 6px 8px;
+    font: inherit;
+    font-weight: normal;
+    color: var(--fg);
+    background: var(--bg);
+    border: 1px solid var(--quote-border, #ccc);
+}
+
+.github-app-form button {
+    align-self: flex-start;
+    margin-top: 10px;
+    padding: 6px 14px;
+    font: inherit;
+    cursor: pointer;
 }
 </style>

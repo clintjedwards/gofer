@@ -269,23 +269,6 @@ impl SecretStore for Engine {
         Ok(())
     }
 
-    async fn list_keys(&self, prefix: &str) -> Result<Vec<String>, SecretStoreError> {
-        let mut conn = self.read_conn().await?;
-
-        let sql = "SELECT key FROM secrets WHERE key LIKE ?%;";
-
-        let query = sqlx::query_as::<_, (String,)>(sql).bind(prefix);
-
-        let rows = query
-            .fetch_all(&mut *conn)
-            .map_err(|e| map_sqlx_error(e, sql))
-            .await?;
-
-        let keys = rows.into_iter().map(|(key,)| key).collect();
-
-        Ok(keys)
-    }
-
     async fn delete(&self, key: &str) -> Result<(), SecretStoreError> {
         let mut conn = self.write_conn().await?;
 

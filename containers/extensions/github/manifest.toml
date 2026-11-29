@@ -10,13 +10,6 @@ default = ""
 documentation = "The Github app's ID, shown on the app's settings page."
 
 [[config_params]]
-key = "app_installation"
-required = true
-secret = false
-default = ""
-documentation = "The ID of the app's installation on your account or organization. It's the number at the end of the installation's settings URL, and it's also included in every webhook payload."
-
-[[config_params]]
 key = "app_key"
 required = true
 secret = true
@@ -36,6 +29,13 @@ required = false
 secret = false
 default = ""
 documentation = "Where people reach Gofer's web UI, like https://gofer.example.com. When set, each check run links to its run's page in Gofer. When not, check runs have no link."
+
+[[config_params]]
+key = "check_poll_interval_seconds"
+required = false
+secret = false
+default = "5"
+documentation = "How often, in seconds, the extension checks on a run to keep its Github check up to date. Checking only calls Gofer; Github is only called when something about the check changed, so this doesn't affect Github's rate limits."
 
 [[pipeline_subscription_params]]
 key = "event_filter"

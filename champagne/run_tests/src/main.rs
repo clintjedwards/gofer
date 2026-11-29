@@ -5,7 +5,7 @@ use std::time::Duration;
 /// extension passes in the commit that started the run. Without it, REF picks a branch, tag or commit.
 const CHECKOUT: &str = r#"
 set -eu
-REF="${GOFER_EXTENSION_GITHUB_PULLREQUEST_HEAD_SHA:-${GOFER_EXTENSION_GITHUB_HEAD_COMMIT_ID:-$REF}}"
+REF="${GOFER_EXTENSION_GITHUB_SHA:-$REF}"
 
 git init --quiet /gofer/run/src
 cd /gofer/run/src

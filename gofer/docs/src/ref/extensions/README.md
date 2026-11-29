@@ -56,7 +56,6 @@ Installing an extension takes four steps:
    id = "github"
    [extensions.install.settings]
    app_id = "112348"
-   app_installation = "99560091"
    app_key = "global_secret{{github-app-key}}"
    app_webhook_secret = "global_secret{{github-app-webhook-secret}}"
    ```

@@ -1626,7 +1626,9 @@ mod tests {
             &Action::Read
         ));
         assert!(extension.allows(&pipeline("any", "x", NR::Runs), &Action::Write));
+        assert!(extension.allows(&pipeline("any", "x", NR::Runs), &Action::Delete));
         assert!(extension.allows(&pipeline("any", "x", NR::TaskExecutions), &Action::Read));
+        assert!(!extension.allows(&pipeline("any", "x", NR::TaskExecutions), &Action::Delete));
         assert!(!extension.allows(&pipeline("any", "x", NR::Objects), &Action::Write));
         assert!(!extension.allows(&pipeline("any", "x", NR::Secrets), &Action::Read));
     }
