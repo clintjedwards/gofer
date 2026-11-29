@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,75 +34,6 @@ const (
 	configCheckPollSeconds = "check_poll_interval_seconds"
 )
 
-// Pipeline configuration parameters.
-const (
-	// ParameterEventFilter is the event/action combination the pipeline will be triggered upon. It's presented in the form: <event>/<action>,<action2>...
-	// For events that do not have actions or if you simply want to trigger on any action, just putting the <event> will suffice.
-	// To be clear if you don't include actions on an event that has multiple, Gofer will be triggered on any action.
-	// You can find a list of events and their actions here(Actions listed as 'activity type'): https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows.
-	ParameterEventFilter = "event_filter"
-
-	// ParameterRepository is the repository the pipeline will be alerted for.
-	// The format is <organization>/<repository>
-	// 	Ex: clintjedwards/gofer
-	ParameterRepository = "repository"
-)
-
-var eventSet = map[string]struct{}{
-	"branch_protection_rule": {},
-	"check_run":              {},
-	"check_suite":            {},
-	"create":                 {},
-	"delete":                 {},
-	"deployment":             {},
-	"deployment_status":      {},
-	"discussion":             {},
-	"discussion_comment":     {},
-	"fork":                   {},
-	"gollum":                 {},
-	"issue_comment":          {},
-	"issues":                 {},
-	"label":                  {},
-	"merge_group":            {},
-	"milestone":              {},
-	"page_build":             {},
-	"project":                {},
-	"project_card":           {},
-	"project_column":         {},
-	"public":                 {},
-	"pull_request":           {},
-	// with_check is a special event that is not within Github it tells Gofer to report back via the checks API the result
-	// of the pull request. This event will trigger on 'pull_request' events from Github.
-	"pull_request_with_check":     {},
-	"pull_request_comment":        {},
-	"pull_request_review":         {},
-	"pull_request_review_comment": {},
-	"pull_request_target":         {},
-	"push":                        {},
-	"registry_package":            {},
-	"release":                     {},
-	"repository_dispatch":         {},
-	"schedule":                    {},
-	"status":                      {},
-	"watch":                       {},
-	"workflow_call":               {},
-	"workflow_dispatch":           {},
-	"workflow_run":                {},
-}
-
-// pipelineSubscription represents info about a particular pipeline subscription. Used to pass the correct event
-// back to the appropriate pipeline.
-type pipelineSubscription struct {
-	// The event filter string that the user registered the pipeline with.
-	eventFilter    string
-	event          string
-	actions        map[string]struct{} // If actions is empty, will trigger at any given action.
-	repository     string
-	extensionLabel string
-	pipeline       string
-	namespace      string
-}
-
 type extension struct {
 	webhookSecret string // Github app webhook secret
 
@@ -125,10 +55,17 @@ type extension struct {
 	clientsMu sync.Mutex
 	clients   map[int64]*github.Client
 
-	// A mapping of event type to pipeline subscription. A single subscription could possibly
-	// be listening for multiple repositories.
-	// Map layout is map[event_type]map[repository][]subscriptions
-	subscriptions map[string]map[string][]pipelineSubscription
+	// Subscriptions by repository, as filed by repoKey.
+	//
+	// Gofer can add and remove subscriptions while webhooks are being handled, so it's only touched while holding
+	// subscriptionsMu.
+	subscriptionsMu sync.RWMutex
+	subscriptions   map[string][]pipelineSubscription
+
+	// Runs cancelled because a newer run replaced them, by their check's external ID, so their check can say so.
+	// Gofer doesn't record why a run was cancelled.
+	supersededMu sync.Mutex
+	superseded   map[string]uint64
 
 	config extsdk.ExtensionSystemConfig
 }
@@ -177,7 +114,7 @@ func newExtension() *extension {
 		appTransport:      appTransport,
 		clients:           map[int64]*github.Client{},
 		config:            config,
-		subscriptions:     map[string]map[string][]pipelineSubscription{},
+		subscriptions:     map[string][]pipelineSubscription{},
 	}
 
 	subscriptions, err := sdk.ListExtensionSubscriptions(config.ID, config.GoferHost, config.Secret, sdk.GoferAPIVersion0)
@@ -195,37 +132,17 @@ func newExtension() *extension {
 			PipelineSubscriptionId:     subscription.SubscriptionId,
 			PipelineSubscriptionParams: subscription.Settings,
 		})
+		// One subscription the extension no longer accepts, like one made before a setting was renamed, shouldn't
+		// stop every other pipeline from running.
 		if err != nil {
-			log.Fatal().Str("err", err.Message).Msg("Could not restore subscription")
+			log.Error().Str("namespace_id", subscription.NamespaceId).Str("pipeline_id", subscription.PipelineId).
+				Str("pipeline_subscription_id", subscription.SubscriptionId).Str("err", err.Message).
+				Msg("skipping subscription whose settings aren't valid; it won't start runs until it's removed and " +
+					"subscribed again with valid settings")
 		}
 	}
 
 	return extension
-}
-
-// The event filter contains potentially two parts an event and an action. We'll need to parse the filter to
-// figure out these bespoke parts for later use when narrowing down which to call.
-func parseEventFilter(filterStr string) (event string, actions []string) {
-	event, actionStr, found := strings.Cut(filterStr, "/")
-
-	actions = []string{}
-
-	if !found {
-		return event, actions
-	}
-
-	actionList := strings.Split(actionStr, ",")
-	for _, action := range actionList {
-		action := action
-		if action == "" {
-			continue
-		}
-
-		action = strings.ToLower(action)
-		actions = append(actions, action)
-	}
-
-	return event, actions
 }
 
 func (e *extension) Health(_ context.Context) *extsdk.HttpError {
@@ -302,12 +219,7 @@ func missingAppSetup(app *github.App) []string {
 		subscribed[event] = struct{}{}
 	}
 
-	for _, event := range slices.Sorted(maps.Keys(handlers)) {
-		// Gofer's own event; Github sends it as pull_request.
-		if event == "pull_request_with_check" {
-			continue
-		}
-
+	for _, event := range supportedEvents {
 		if _, exists := subscribed[event]; !exists {
 			warnings = append(warnings, fmt.Sprintf("Github app isn't subscribed to %q events, so pipelines "+
 				"subscribed to them won't run; add it under the app's \"Subscribe to events\" settings", event))
@@ -378,162 +290,60 @@ func (e *extension) installationClient(installationID int64) *github.Client {
 	return client
 }
 
-// matchSubscriptions returns all subscriptions with the proper event/repo/action combination.
-// Action could be an empty string; if so just the event will be matched.
-func (e *extension) matchSubscriptions(event, repo, action string) []pipelineSubscription {
-	repoMap := map[string][]pipelineSubscription{}
-
-	// 'pull_request' is a special case since the event type is a specially created one by Gofer.
-	// Since 'pull_request_with_check' also operates on
-	if event == "pull_request" {
-		pullRequestWithCheckRepos := e.subscriptions["pull_request_with_check"]
-		pullRequestRepos := e.subscriptions["pull_request"]
-
-		for key, value := range pullRequestWithCheckRepos {
-			repoMap[key] = value
-		}
-
-		for key, value := range pullRequestRepos {
-			repoMap[key] = value
-		}
-	} else {
-		repoMapTemp, exists := e.subscriptions[event]
-		if !exists {
-			return []pipelineSubscription{}
-		}
-
-		repoMap = repoMapTemp
-	}
-
-	subscriptions, exists := repoMap[repo]
-	if !exists {
-		return []pipelineSubscription{}
-	}
-
-	if action == "" {
-		return subscriptions
-	}
-
-	matchedSubscriptions := []pipelineSubscription{}
-
-	for _, subscription := range subscriptions {
-		// If the special 'any' action exists that means we match for any action given
-		_, exists := subscription.actions["any"]
-		if exists {
-			matchedSubscriptions = append(matchedSubscriptions, subscription)
-			continue
-		}
-
-		// Else we just simply check for the normal action
-		action = strings.ToLower(action)
-		_, exists = subscription.actions[action]
-		if exists {
-			matchedSubscriptions = append(matchedSubscriptions, subscription)
-		}
-	}
-
-	return matchedSubscriptions
-}
-
-func (e *extension) Subscribe(_ context.Context, request extsdk.SubscriptionRequest) *extsdk.HttpError {
-	eventStr, exists := request.PipelineSubscriptionParams[ParameterEventFilter]
-	if !exists {
-		return &extsdk.HttpError{
-			Message: fmt.Sprintf("could not find required pipeline subscription parameter %q; received params: %+v",
-				ParameterEventFilter, request.PipelineSubscriptionParams),
-			StatusCode: http.StatusBadRequest,
-		}
-	}
-
-	event, actions := parseEventFilter(eventStr)
-
-	_, exists = eventSet[event]
-	if !exists {
-		return &extsdk.HttpError{
-			Message:    fmt.Sprintf("event %q unknown; event names can be gleaned from github documentation:  https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows", ParameterEventFilter),
-			StatusCode: http.StatusBadRequest,
-		}
-	}
-
-	repo, exists := request.PipelineSubscriptionParams[ParameterRepository]
-	if !exists {
-		return &extsdk.HttpError{
-			Message:    fmt.Sprintf("could not find required configuration parameter %q", ParameterRepository),
-			StatusCode: http.StatusBadRequest,
-		}
-	}
-
-	event = strings.TrimSpace(event)
-	_, exists = e.subscriptions[event]
-	if !exists {
-		e.subscriptions[event] = map[string][]pipelineSubscription{
-			repo: {},
-		}
-	}
-
-	actionMap := map[string]struct{}{}
-
-	for _, action := range actions {
-		normalizedAction := strings.ToLower(action)
-		actionMap[normalizedAction] = struct{}{}
-	}
-
-	// If the action map is empty we want to instead use a special indicator that we should match any action for the event.
-	if len(actionMap) == 0 {
-		actionMap["any"] = struct{}{}
-	}
-
-	e.subscriptions[event][repo] = append(e.subscriptions[event][repo], pipelineSubscription{
-		eventFilter:    eventStr,
-		event:          event,
-		actions:        actionMap,
-		repository:     repo,
-		extensionLabel: request.PipelineSubscriptionId,
-		pipeline:       request.PipelineId,
-		namespace:      request.NamespaceId,
-	})
-
-	log.Debug().Str("extension_label", request.PipelineSubscriptionId).Str("pipeline_id", request.PipelineId).
-		Str("namespace_id", request.NamespaceId).Msg("subscribed pipeline")
-	return nil
-}
-
-func (e *extension) Unsubscribe(_ context.Context, request extsdk.UnsubscriptionRequest) *extsdk.HttpError {
-	for event, repoMap := range e.subscriptions {
-		for repo, subscriptions := range repoMap {
-			for index, sub := range subscriptions {
-				if sub.extensionLabel == request.PipelineSubscriptionId &&
-					sub.namespace == request.NamespaceId &&
-					sub.pipeline == request.PipelineId {
-					e.subscriptions[event][repo] = append(subscriptions[:index], subscriptions[index+1:]...)
-					return nil
-				}
-			}
-		}
-	}
-
-	log.Debug().Str("extension_label", request.PipelineSubscriptionId).Str("pipeline_id", request.PipelineId).
-		Str("namespace_id", request.NamespaceId).Msg("unsubscribed pipeline")
-	return nil
-}
-
 var documentation = extsdk.Documentation{
 	Body: "You can find more information on this extension at the official Gofer docs site: https://gofer.clintjedwards.com/docs/ref/extensions/provided/github.html",
 	PipelineSubscriptionParams: []extsdk.Parameter{
 		{
-			Key: ParameterEventFilter,
-			Documentation: "The event/action combination the pipeline will be triggered upon. It's presented in" +
-				" the form: <event>/<action>,<action2>... For events that do not have actions or if you simply want to trigger on any" +
-				" action, just putting the <event> wil suffice. To be clear if you don't include actions on an event that has multiple," +
-				" Gofer will be triggered on any action. you can find a list of events and their actions here(Actions listed as 'activity type'):" +
-				" https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows.",
+			Key:           ParameterRepository,
+			Documentation: "The repository to start runs for, like clintjedwards/gofer.",
+			Required:      true,
+		},
+		{
+			Key: ParameterEvents,
+			Documentation: "Which events start runs, as a comma separated list of push, pull_request, and release." +
+				" Pull requests from forks never start runs.",
 			Required: true,
 		},
 		{
-			Key: ParameterRepository,
-			Documentation: "The repository the pipeline will be alerted for. The format is <organization>/<repository>" +
-				" Ex: clintjedwards/gofer",
-			Required: true,
+			Key: ParameterBranches,
+			Documentation: "Only start runs for pushes to these branches, and pull requests opened against them, as" +
+				" a comma separated list of patterns like main,release/*. Setting only this means pushes of tags" +
+				" don't start runs. Left unset, every branch does.",
+		},
+		{
+			Key: ParameterTags,
+			Documentation: "Only start runs for pushes of these tags, as a comma separated list of patterns like v*." +
+				" Setting only this means pushes to branches don't start runs. Left unset, every tag does.",
+		},
+		{
+			Key: ParameterPaths,
+			Documentation: "Only start runs for pushes and pull requests that change a file matching these, as a" +
+				" comma separated list of patterns like src/**,!src/docs/**. A pattern starting with ! excludes" +
+				" files instead. Releases ignore this. Left unset, any change does.",
+		},
+		{
+			Key: ParameterPullRequestActions,
+			Documentation: "Which pull request actions start runs, as a comma separated list like opened,labeled." +
+				" Defaults to the ones that change the pull request's code.",
+			Default: strings.Join(defaultPullRequestActions, ","),
+		},
+		{
+			Key:           ParameterReleaseActions,
+			Documentation: "Which release actions start runs, as a comma separated list like published,edited.",
+			Default:       strings.Join(defaultReleaseActions, ","),
+		},
+		{
+			Key: ParameterReportChecks,
+			Documentation: "Whether each run is reported to Github as a check on the commit it ran for, which" +
+				" shows on pull requests and in the commit history. Set to true or false.",
+			Default: "true",
+		},
+		{
+			Key: ParameterCancelSuperseded,
+			Documentation: "Whether a new run cancels this subscription's unfinished runs for the same pull" +
+				" request or branch, like the run for a pull request's previous commit. Set to true or false." +
+				" Left unset, pull requests cancel them and pushes don't, since a push to a branch like main" +
+				" might be deploying.",
 		},
 	},
 	ConfigParams: []extsdk.Parameter{
@@ -575,13 +385,13 @@ var documentation = extsdk.Documentation{
 
 func (e *extension) Debug(_ context.Context) extsdk.DebugResponse {
 	registeredMap := map[string]struct{}{}
-	for _, repoMap := range e.subscriptions {
-		for _, subList := range repoMap {
-			for _, sub := range subList {
-				registeredMap[fmt.Sprintf("%s/%s", sub.namespace, sub.pipeline)] = struct{}{}
-			}
+	e.subscriptionsMu.RLock()
+	for _, subList := range e.subscriptions {
+		for _, sub := range subList {
+			registeredMap[fmt.Sprintf("%s/%s", sub.namespace, sub.pipeline)] = struct{}{}
 		}
 	}
+	e.subscriptionsMu.RUnlock()
 
 	registeredList := []string{}
 	for key := range registeredMap {
@@ -673,33 +483,31 @@ func (e *extension) ExternalEvent(_ context.Context, request extsdk.ExternalEven
 		return nil
 	}
 
-	handler, exists := handlers[github.WebHookType(req)]
-	if !exists {
-		// We don't return this as an error, because it is not an error on the Github side.
-		// Instead we just log that we've received it and we move along.
+	var event *webhookEvent
+	switch payload := parsedPayload.(type) {
+	case *github.PushEvent:
+		event = pushEvent(payload)
+	case *github.PullRequestEvent:
+		event = pullRequestEvent(payload)
+	case *github.ReleaseEvent:
+		event = releaseEvent(payload)
+	default:
+		// Not an error on Github's side, since the app can be subscribed to events the extension doesn't use.
 		log.Debug().Str("event", github.WebHookType(req)).Msg("event type not supported")
 		return nil
 	}
 
-	repo, action, metadata, err := handler(parsedPayload)
-	if err != nil {
-		return &extsdk.HttpError{
-			StatusCode: http.StatusBadRequest,
-			Message:    fmt.Sprintf("Could not process external request: %v", err),
-		}
-	}
-
-	subscriptions := e.matchSubscriptions(github.WebHookType(req), repo, action)
+	subscriptions := e.filterByPaths(e.matchSubscriptions(event), event)
 	if len(subscriptions) == 0 {
 		return nil
 	}
 
-	if event, ok := parsedPayload.(*github.ReleaseEvent); ok {
-		sha, err := e.releaseCommit(event)
+	if release, ok := parsedPayload.(*github.ReleaseEvent); ok {
+		sha, err := e.releaseCommit(release)
 		if err != nil {
 			// Building a release from the wrong commit is worse than not building it. Failing the delivery shows it
 			// as failed on the app's Advanced page, where it can be redelivered once Github is reachable again.
-			log.Error().Err(err).Str("repository", repo).Str("tag", event.GetRelease().GetTagName()).
+			log.Error().Err(err).Str("repository", event.repository).Str("tag", release.GetRelease().GetTagName()).
 				Msg("could not look up the commit for a release; not starting runs for it")
 			return &extsdk.HttpError{
 				StatusCode: http.StatusBadGateway,
@@ -707,14 +515,20 @@ func (e *extension) ExternalEvent(_ context.Context, request extsdk.ExternalEven
 			}
 		}
 
-		metadata["GOFER_EXTENSION_GITHUB_SHA"] = sha
+		event.variables["GOFER_EXTENSION_GITHUB_SHA"] = sha
+		event.target.headSHA = sha
 	}
 
 	for _, sub := range subscriptions {
 		log := log.With().Str("namespace_id", sub.namespace).Str("pipeline_id", sub.pipeline).
 			Str("pipeline_subscription_id", sub.extensionLabel).Logger()
 
-		runID, err := e.startRun(sub, metadata)
+		// Each subscription's run says which subscription started it, which is also how a later run finds the ones
+		// it replaces.
+		variables := maps.Clone(event.variables)
+		variables["GOFER_EXTENSION_GITHUB_SUBSCRIPTION"] = sub.extensionLabel
+
+		runID, err := e.startRun(sub, variables)
 		if err != nil {
 			log.Error().Err(err).Msg("could not start new run")
 			continue
@@ -722,12 +536,13 @@ func (e *extension) ExternalEvent(_ context.Context, request extsdk.ExternalEven
 
 		log.Debug().Uint64("run_id", runID).Msg("started new run for github webhook")
 
-		// Special case for pipeline subscriptions that are 'pull_request_with_check' since they need special reporting.
-		if sub.event == "pull_request_with_check" {
-			// We don't check for ok here because it is already checked by the handlers func.
-			event := parsedPayload.(*github.PullRequestEvent)
+		if sub.cancelsSuperseded(event.kind) {
+			go e.cancelSupersededRuns(sub, runID, variables)
+		}
 
-			go e.reportRunToGithubAPI(sub, pullRequestCheckTarget(event), runID)
+		// A draft release has no commit to put a check on.
+		if sub.reportChecks && event.target.headSHA != "" {
+			go e.reportRunToGithubAPI(sub, event.target, runID)
 		}
 	}
 

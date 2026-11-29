@@ -177,6 +177,10 @@ finishes at which time it reflects a summary about what it did.
 - Github sometimes changes their payloads and this causes us to always have to be at the latest release or else casting
   payloads might break. Investigate payload casting and see if maybe we can get something even partial if not a better
   error for the user.
+- Subscriptions should show when the extension couldn't load them. An extension loads its subscriptions from Gofer when
+  it starts, and skips one whose settings it no longer accepts (the Github extension does this), but a subscription's
+  status only reflects whether its extension is healthy, so a skipped one still shows as active and the only sign is
+  in the extension's logs. Extensions would need a way to report a failure per subscription back to Gofer.
 
 #### More extensions:
 
@@ -283,7 +287,6 @@ There are several useful things we can do with the concept of extensions:
   - The hurl integration tests. They start a Gofer and build an image, so the task needs a Docker daemon, either the
     host's socket (which hands the task the whole host) or Docker in Docker.
   - The docs build and its link check, which need mdbook in the image.
-  - `make check-manifests`.
   - Hooking it up to the GitHub extension, so pushes and pull requests start runs. The checkout already reads the
     extension's commit variables.
   - Keeping Cargo's downloads and build between runs. Every run builds the workspace from nothing; the target

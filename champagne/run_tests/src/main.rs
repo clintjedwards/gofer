@@ -31,7 +31,7 @@ const GO_CHECKS: &str = r#"
 set -eu
 cd /gofer/run/src
 
-unformatted=$(gofmt -l sdk/go examplePipelines/go)
+unformatted=$(gofmt -l sdk/go examplePipelines/go containers/extensions)
 if [ -n "$unformatted" ]; then
     echo "these files need gofmt:"
     echo "$unformatted"
@@ -44,12 +44,20 @@ fi
 for example in examplePipelines/go/*/; do
     (cd "$example" && go vet ./...)
 done
+
+# Gofer's own extensions are each their own Go module, so the SDK's go test doesn't reach them.
+for extension in containers/extensions/*/; do
+    (cd "$extension" && go vet ./... && go test ./...)
+done
+
+# Gofer ships each extension's manifest.toml, which is generated from the extension's code and easy to forget.
+make check-manifests
 "#;
 
 fn main() {
     let mut pipeline = Pipeline::new("run-tests", "Run Gofer's Tests").description(
         "Runs the checks you'd run on your machine before pushing: formatting, lints and tests for the Rust \
-workspace, and for the Go SDK and examples. It tests the commit the GitHub extension started the run for, or main \
+workspace, and for the Go SDK, extensions and examples. It tests the commit the GitHub extension started the run for, or main \
 when there isn't one.
 
 To test something else: gofer pipeline run run-tests -v REF=<branch, tag or commit>",
@@ -88,7 +96,10 @@ To test something else: gofer pipeline run run-tests -v REF=<branch, tag or comm
 
     pipeline.task(
         Task::new("test-go", "golang:1")
-            .description("Checks formatting, then vets and tests the Go SDK and vets the examples")
+            .description(
+                "Checks formatting, vets and tests the Go SDK and extensions, vets the examples, and checks the \
+                 extensions' manifests are up to date",
+            )
             .depends_on("checkout", RequiredParentStatus::Success)
             .timeout(Duration::from_secs(15 * 60))
             .script(GO_CHECKS),

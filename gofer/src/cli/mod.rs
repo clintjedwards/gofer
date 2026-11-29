@@ -18,12 +18,11 @@ use crate::conf::{
     ConfigType, Configuration,
     cli::{CliConfig, OutputFormat},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use chrono::{LocalResult, TimeZone, Utc};
 use chrono_humanize::HumanTime;
 use clap::{Parser, Subcommand};
 use colored::Colorize;
-use lazy_regex::regex;
 use polyfmt::{finish, println};
 use reqwest::{Client, header};
 use std::collections::HashMap;
@@ -945,31 +944,6 @@ fn dependencies(
     }
 
     result
-}
-
-/// Identifiers are used as the primary key in most of gofer's resources.
-/// They're defined by the user and therefore should have some sane bounds.
-/// For all ids we'll want the following:
-/// * 32 > characters < 3
-/// * Only alphanumeric characters or hyphens
-///
-/// We don't allow underscores to conform with common practices for url safe strings.
-fn validate_identifier(value: &str) -> Result<()> {
-    let alphanumeric_w_hyphen = regex!("^[a-zA-Z0-9-]*$");
-
-    if value.len() > 32 {
-        bail!("length cannot be greater than 32")
-    }
-
-    if value.len() < 3 {
-        bail!("length cannot be less than 3")
-    }
-
-    if !alphanumeric_w_hyphen.is_match(value) {
-        bail!("can only be made up of alphanumeric and hyphen characters")
-    }
-
-    Ok(())
 }
 
 #[allow(dead_code)]

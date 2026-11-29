@@ -1,207 +1,11 @@
 package main
 
 import (
-	"fmt"
-	"reflect"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-github/v58/github"
 )
-
-func TestParseEventFilter(t *testing.T) {
-	tests := []struct {
-		name        string
-		input       string
-		wantEvent   string
-		wantActions []string
-	}{
-		{
-			name:        "No Action Provided",
-			input:       "event",
-			wantEvent:   "event",
-			wantActions: []string{},
-		},
-		{
-			name:        "Single Action",
-			input:       "event/action",
-			wantEvent:   "event",
-			wantActions: []string{"action"},
-		},
-		{
-			name:        "Multiple Actions",
-			input:       "event/action1,action2",
-			wantEvent:   "event",
-			wantActions: []string{"action1", "action2"},
-		},
-		{
-			name:        "Action Casing",
-			input:       "event/AcTiOn",
-			wantEvent:   "event",
-			wantActions: []string{"action"},
-		},
-		{
-			name:        "Empty Actions",
-			input:       "event/",
-			wantEvent:   "event",
-			wantActions: []string{},
-		},
-		{
-			name:        "Action With Trailing Comma",
-			input:       "event/action1,",
-			wantEvent:   "event",
-			wantActions: []string{"action1"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			gotEvent, gotActions := parseEventFilter(tt.input)
-			if gotEvent != tt.wantEvent {
-				t.Errorf("Expected event %s, got %s", tt.wantEvent, gotEvent)
-			}
-			if !reflect.DeepEqual(gotActions, tt.wantActions) {
-				fmt.Printf("WANT: %T\n", tt.wantActions)
-				fmt.Printf("GOT: %T\n", gotActions)
-				t.Errorf("Expected actions %v, got %v", tt.wantActions, gotActions)
-			}
-		})
-	}
-}
-
-func TestMatchSubscriptions(t *testing.T) {
-	tests := []struct {
-		name              string
-		extensionSetup    *extension
-		event             string
-		repo              string
-		action            string
-		wantSubscriptions []pipelineSubscription
-	}{
-		{
-			name: "No Subscriptions",
-			extensionSetup: &extension{
-				subscriptions: map[string]map[string][]pipelineSubscription{},
-			},
-			event:             "push",
-			repo:              "repo1",
-			action:            "create",
-			wantSubscriptions: []pipelineSubscription{},
-		},
-		{
-			name: "Match By Event And Repo",
-			extensionSetup: &extension{
-				subscriptions: map[string]map[string][]pipelineSubscription{
-					"push": {
-						"repo1": {
-							{actions: map[string]struct{}{"create": {}}},
-						},
-					},
-				},
-			},
-			event:  "push",
-			repo:   "repo1",
-			action: "",
-			wantSubscriptions: []pipelineSubscription{
-				{actions: map[string]struct{}{"create": {}}},
-			},
-		},
-		{
-			name: "Action Case Insensitive",
-			extensionSetup: &extension{
-				subscriptions: map[string]map[string][]pipelineSubscription{
-					"push": {
-						"repo1": {
-							{actions: map[string]struct{}{"create": {}}},
-						},
-					},
-				},
-			},
-			event:  "push",
-			repo:   "repo1",
-			action: "CREATE",
-			wantSubscriptions: []pipelineSubscription{
-				{actions: map[string]struct{}{"create": {}}},
-			},
-		},
-		{
-			name: "Match Multiple Actions",
-			extensionSetup: &extension{
-				subscriptions: map[string]map[string][]pipelineSubscription{
-					"push": {
-						"repo1": {
-							{actions: map[string]struct{}{"create": {}, "delete": {}}},
-						},
-					},
-				},
-			},
-			event:  "push",
-			repo:   "repo1",
-			action: "delete",
-			wantSubscriptions: []pipelineSubscription{
-				{actions: map[string]struct{}{"create": {}, "delete": {}}},
-			},
-		},
-		{
-			name: "Event and Repo Match, Action Does Not",
-			extensionSetup: &extension{
-				subscriptions: map[string]map[string][]pipelineSubscription{
-					"push": {
-						"repo1": {
-							{actions: map[string]struct{}{"create": {}}},
-						},
-					},
-				},
-			},
-			event:             "push",
-			repo:              "repo1",
-			action:            "update",
-			wantSubscriptions: []pipelineSubscription{},
-		},
-		{
-			name: "Event Does Not Exist",
-			extensionSetup: &extension{
-				subscriptions: map[string]map[string][]pipelineSubscription{
-					"push": {
-						"repo1": {{actions: map[string]struct{}{"create": {}}}},
-					},
-				},
-			},
-			event:             "pull_request",
-			repo:              "repo1",
-			action:            "create",
-			wantSubscriptions: []pipelineSubscription{},
-		},
-		{
-			name: "Multiple Repos, One Match",
-			extensionSetup: &extension{
-				subscriptions: map[string]map[string][]pipelineSubscription{
-					"push": {
-						"repo1": {{actions: map[string]struct{}{"create": {}}}},
-						"repo2": {{actions: map[string]struct{}{"delete": {}}}},
-					},
-				},
-			},
-			event:  "push",
-			repo:   "repo1",
-			action: "create",
-			wantSubscriptions: []pipelineSubscription{
-				{actions: map[string]struct{}{"create": {}}},
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			gotSubscriptions := tt.extensionSetup.matchSubscriptions(tt.event, tt.repo, tt.action)
-
-			// Using cmp for deep comparisons
-			if diff := cmp.Diff(tt.wantSubscriptions, gotSubscriptions, cmp.AllowUnexported(pipelineSubscription{})); diff != "" {
-				t.Errorf("mismatch (-want +got):\n%s", diff)
-			}
-		})
-	}
-}
 
 func TestMissingAppSetup(t *testing.T) {
 	tests := []struct {
@@ -290,63 +94,63 @@ func TestCommonVariables(t *testing.T) {
 	}
 
 	tests := []struct {
-		name    string
-		handler eventHandler
-		payload any
-		sha     string
-		ref     string
-		branch  string
+		name   string
+		event  func() *webhookEvent
+		sha    string
+		ref    string
+		branch string
 	}{
 		{
-			name:    "Pull request",
-			handler: handlePullRequestEvent,
-			payload: &github.PullRequestEvent{Repo: repo, PullRequest: &github.PullRequest{
-				Head: &github.PullRequestBranch{Ref: github.String("my-feature"), SHA: github.String("abc123")},
-			}},
+			name: "Pull request",
+			event: func() *webhookEvent {
+				return pullRequestEvent(&github.PullRequestEvent{Repo: repo, PullRequest: &github.PullRequest{
+					Head: &github.PullRequestBranch{Ref: github.String("my-feature"), SHA: github.String("abc123")},
+				}})
+			},
 			sha: "abc123", ref: "refs/heads/my-feature", branch: "my-feature",
 		},
 		{
-			name:    "Tag push",
-			handler: handlePushEvent,
-			payload: &github.PushEvent{
-				Repo:       &github.PushEventRepository{FullName: repo.FullName, CloneURL: repo.CloneURL},
-				Ref:        github.String("refs/tags/v1.0.0"),
-				HeadCommit: &github.HeadCommit{ID: github.String("def456")},
+			name: "Tag push",
+			event: func() *webhookEvent {
+				return pushEvent(&github.PushEvent{
+					Repo:       &github.PushEventRepository{FullName: repo.FullName, CloneURL: repo.CloneURL},
+					Ref:        github.String("refs/tags/v1.0.0"),
+					HeadCommit: &github.HeadCommit{ID: github.String("def456")},
+				})
 			},
 			sha: "def456", ref: "refs/tags/v1.0.0", branch: "",
 		},
 		{
 			// Github leaves out the head commit when a push deletes a branch. These are skipped before they get to
 			// the handler, but a missing field still shouldn't crash the extension.
-			name:    "Push without a head commit",
-			handler: handlePushEvent,
-			payload: &github.PushEvent{
-				Repo: &github.PushEventRepository{FullName: repo.FullName, CloneURL: repo.CloneURL},
-				Ref:  github.String("refs/heads/gone"),
+			name: "Push without a head commit",
+			event: func() *webhookEvent {
+				return pushEvent(&github.PushEvent{
+					Repo: &github.PushEventRepository{FullName: repo.FullName, CloneURL: repo.CloneURL},
+					Ref:  github.String("refs/heads/gone"),
+				})
 			},
 			sha: "", ref: "refs/heads/gone", branch: "gone",
 		},
 		{
 			// The commit is looked up from Github afterwards.
-			name:    "Release",
-			handler: handleReleaseEvent,
-			payload: &github.ReleaseEvent{Repo: repo, Release: &github.RepositoryRelease{
-				TagName: github.String("v1.0.0"),
-			}},
+			name: "Release",
+			event: func() *webhookEvent {
+				return releaseEvent(&github.ReleaseEvent{Repo: repo, Release: &github.RepositoryRelease{
+					TagName: github.String("v1.0.0"),
+				}})
+			},
 			sha: "", ref: "refs/tags/v1.0.0", branch: "",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gotRepo, _, metadata, err := tt.handler(tt.payload)
-			if err != nil {
-				t.Fatal(err)
+			event := tt.event()
+			if event.repository != "clintjedwards/gofer" {
+				t.Errorf("expected repo clintjedwards/gofer, got %q", event.repository)
 			}
-
-			if gotRepo != "clintjedwards/gofer" {
-				t.Errorf("expected repo clintjedwards/gofer, got %q", gotRepo)
-			}
+			metadata := event.variables
 
 			want := map[string]string{
 				"GOFER_EXTENSION_GITHUB_REPOSITORY": "clintjedwards/gofer",
@@ -572,14 +376,17 @@ func TestCastPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	repo, _, metadata, err := handlePushEvent(payload)
-	if err != nil {
-		t.Fatal(err)
+	event := pushEvent(payload.(*github.PushEvent))
+	if event.repository != "clintjedwards/experimental" || event.branch != "master" || event.tag != "" {
+		t.Errorf("expected a push to master in clintjedwards/experimental, got %+v", event)
 	}
 
-	if repo != "clintjedwards/experimental" {
-		t.Errorf("expected repo clintjedwards/experimental, got %q", repo)
+	// The payload lists the files each commit changed, so paths can be checked without asking Github.
+	if diff := cmp.Diff(&changedFiles{files: []string{"test"}, complete: true}, event.changed,
+		cmp.AllowUnexported(changedFiles{})); diff != "" {
+		t.Errorf("mismatch (-want +got):\n%s", diff)
 	}
+	metadata := event.variables
 
 	want := map[string]string{
 		"GOFER_EXTENSION_GITHUB_HEAD_COMMIT_ID": "a2b06ee91f7bd49f2abeb5e0913534776d985b00",
@@ -599,45 +406,3 @@ func TestCastPayload(t *testing.T) {
 		t.Errorf("expected installation 45179900, got %d", got)
 	}
 }
-
-// func TestMatchSubscriptions(t *testing.T) {
-// 	extension := extension{
-// 		subscriptions: map[string]map[string][]pipelineSubscription{},
-// 	}
-
-// 	_, err := extension.Subscribe(context.Background(), &proto.ExtensionSubscribeRequest{
-// 		PipelineExtensionLabel: "test_extension",
-// 		NamespaceId:            "test_namespace",
-// 		PipelineId:             "test_pipeline",
-// 		Config: map[string]string{
-// 			"events":     "push,create",
-// 			"repository": "clintjedwards/experimental",
-// 		},
-// 	})
-// 	if err != nil {
-// 		t.Fatal(err)
-// 	}
-
-// 	subs1 := extension.matchSubscriptions("create", "clintjedwards/experimental")
-// 	subs2 := extension.matchSubscriptions("pull_request", "clintjedwards/experimental")
-
-// 	result1 := []pipelineSubscription{
-// 		{
-// 			eventFilter:    "create",
-// 			repository:     "clintjedwards/experimental",
-// 			extensionLabel: "test_extension",
-// 			namespace:      "test_namespace",
-// 			pipeline:       "test_pipeline",
-// 		},
-// 	}
-
-// 	result2 := []pipelineSubscription{}
-
-// 	if diff := cmp.Diff(result1, subs1, cmp.AllowUnexported(pipelineSubscription{})); diff != "" {
-// 		t.Errorf("mismatch (-want +got):\n%s", diff)
-// 	}
-
-// 	if diff := cmp.Diff(result2, subs2, cmp.AllowUnexported(pipelineSubscription{})); diff != "" {
-// 		t.Errorf("mismatch (-want +got):\n%s", diff)
-// 	}
-// }

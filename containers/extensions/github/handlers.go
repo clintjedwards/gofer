@@ -1,20 +1,49 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/go-github/v58/github"
 )
 
-type eventHandler func(payload interface{}) (repo, action string, metadata map[string]string, err error)
+// webhookEvent is a push, pull request, or release from Github, boiled down to what subscriptions are matched on and
+// what runs are started with.
+type webhookEvent struct {
+	kind       string // push, pull_request, or release.
+	action     string // Empty for pushes, which don't have actions.
+	repository string // Like clintjedwards/gofer.
 
-var handlers = map[string]eventHandler{
-	"pull_request":            handlePullRequestEvent,
-	"pull_request_with_check": handlePullRequestEvent,
-	"push":                    handlePushEvent,
-	"release":                 handleReleaseEvent,
+	// What a subscription's branches and tags are matched against. A push sets whichever one it pushed to. A pull
+	// request sets branch to the branch it's opened against, so branches=main means pull requests into main.
+	branch string
+	tag    string
+
+	// The commit runs are for, and the app installation that can report checks on it. A release's commit isn't in
+	// its payload, so it's filled in once a subscription matches.
+	target checkTarget
+
+	// Set for pull requests, to list their changed files.
+	pullRequestNumber int
+
+	// The files the event changed, for subscriptions with paths. Pushes fill it in from their payload; pull requests
+	// leave it nil until changedFiles fetches it.
+	changed    *changedFiles
+	changedErr error
+
+	variables map[string]string
+}
+
+// changedFiles is the files a push or pull request changed.
+type changedFiles struct {
+	files []string
+
+	// False when Github's list might be missing files, in which case paths can't rule a run out.
+	complete bool
 }
 
 // commonVariables are the variables every event sets, so a pipeline can check out its code the same way whichever
@@ -40,20 +69,16 @@ func commonVariables(event, action, repository, cloneURL, sha, ref string) map[s
 	}
 }
 
-func handlePullRequestEvent(payload interface{}) (repo, action string, metadata map[string]string, err error) {
-	event, ok := payload.(*github.PullRequestEvent)
-	if !ok {
-		return "", "", nil, fmt.Errorf("could not cast payload to *github.PullRequestEvent")
-	}
-
-	action = event.GetAction()
+func pullRequestEvent(event *github.PullRequestEvent) *webhookEvent {
 	pullRequest := event.GetPullRequest()
 
 	// Pull requests from forks never get here, so the head branch is always in this repository.
-	metadata = commonVariables("pull_request", action, event.GetRepo().GetFullName(), event.GetRepo().GetCloneURL(),
-		pullRequest.GetHead().GetSHA(), "refs/heads/"+pullRequest.GetHead().GetRef())
+	variables := commonVariables("pull_request", event.GetAction(), event.GetRepo().GetFullName(),
+		event.GetRepo().GetCloneURL(), pullRequest.GetHead().GetSHA(), "refs/heads/"+pullRequest.GetHead().GetRef())
 
-	maps.Copy(metadata, map[string]string{
+	maps.Copy(variables, map[string]string{
+		"GOFER_EXTENSION_GITHUB_PULLREQUEST_NUMBER":          strconv.Itoa(event.GetNumber()),
+		"GOFER_EXTENSION_GITHUB_PULLREQUEST_BASE_REF":        pullRequest.GetBase().GetRef(),
 		"GOFER_EXTENSION_GITHUB_PULLREQUEST_HEAD_REF":        pullRequest.GetHead().GetRef(),
 		"GOFER_EXTENSION_GITHUB_PULLREQUEST_HEAD_SHA":        pullRequest.GetHead().GetSHA(),
 		"GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_USERNAME": pullRequest.GetUser().GetLogin(),
@@ -61,22 +86,33 @@ func handlePullRequestEvent(payload interface{}) (repo, action string, metadata 
 		"GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_NAME":     pullRequest.GetUser().GetName(),
 	})
 
-	return event.GetRepo().GetFullName(), action, metadata, nil
+	return &webhookEvent{
+		kind:              "pull_request",
+		action:            strings.ToLower(event.GetAction()),
+		repository:        event.GetRepo().GetFullName(),
+		branch:            pullRequest.GetBase().GetRef(),
+		pullRequestNumber: event.GetNumber(),
+		target: checkTarget{
+			installationID: event.GetInstallation().GetID(),
+			owner:          event.GetRepo().GetOwner().GetLogin(),
+			repo:           event.GetRepo().GetName(),
+			headSHA:        pullRequest.GetHead().GetSHA(),
+		},
+		variables: variables,
+	}
 }
 
-func handlePushEvent(payload interface{}) (repo, action string, metadata map[string]string, err error) {
-	event, ok := payload.(*github.PushEvent)
-	if !ok {
-		return "", "", nil, fmt.Errorf("could not cast payload to *github.PushEvent")
-	}
+// The most commits Github puts in a push's payload. A push with more than this has changes the payload doesn't
+// list. https://docs.github.com/en/webhooks/webhook-events-and-payloads#push
+const maxPushPayloadCommits = 2048
 
-	action = event.GetAction()
+func pushEvent(event *github.PushEvent) *webhookEvent {
 	headCommit := event.GetHeadCommit()
 
-	metadata = commonVariables("push", action, event.GetRepo().GetFullName(), event.GetRepo().GetCloneURL(),
+	variables := commonVariables("push", "", event.GetRepo().GetFullName(), event.GetRepo().GetCloneURL(),
 		headCommit.GetID(), event.GetRef())
 
-	maps.Copy(metadata, map[string]string{
+	maps.Copy(variables, map[string]string{
 		"GOFER_EXTENSION_GITHUB_HEAD_COMMIT_ID":                 headCommit.GetID(),
 		"GOFER_EXTENSION_GITHUB_HEAD_COMMIT_AUTHOR_NAME":        headCommit.GetAuthor().GetName(),
 		"GOFER_EXTENSION_GITHUB_HEAD_COMMIT_AUTHOR_EMAIL":       headCommit.GetAuthor().GetEmail(),
@@ -86,24 +122,48 @@ func handlePushEvent(payload interface{}) (repo, action string, metadata map[str
 		"GOFER_EXTENSION_GITHUB_HEAD_COMMIT_COMMITTER_USERNAME": headCommit.GetCommitter().GetLogin(),
 	})
 
-	return event.GetRepo().GetFullName(), action, metadata, nil
-}
-
-// handleReleaseEvent leaves GOFER_EXTENSION_GITHUB_SHA empty, since release payloads only name the tag. The commit
-// is looked up separately, and only when a pipeline is subscribed, because it takes a call to Github.
-func handleReleaseEvent(payload interface{}) (repo, action string, metadata map[string]string, err error) {
-	event, ok := payload.(*github.ReleaseEvent)
-	if !ok {
-		return "", "", nil, fmt.Errorf("could not cast payload to *github.ReleaseEvent")
+	// The payload lists each commit's files. A push with no commits, like a new branch made from one that already
+	// exists, or a branch reset to an older commit, has changes but lists none of them.
+	changed := &changedFiles{
+		files:    []string{},
+		complete: len(event.Commits) > 0 && len(event.Commits) < maxPushPayloadCommits,
+	}
+	for _, commit := range event.Commits {
+		changed.files = append(changed.files, commit.Added...)
+		changed.files = append(changed.files, commit.Removed...)
+		changed.files = append(changed.files, commit.Modified...)
 	}
 
-	action = event.GetAction()
+	tag := ""
+	if name, isTag := strings.CutPrefix(event.GetRef(), "refs/tags/"); isTag {
+		tag = name
+	}
+
+	return &webhookEvent{
+		kind:       "push",
+		repository: event.GetRepo().GetFullName(),
+		branch:     variables["GOFER_EXTENSION_GITHUB_BRANCH"],
+		tag:        tag,
+		target: checkTarget{
+			installationID: event.GetInstallation().GetID(),
+			owner:          event.GetRepo().GetOwner().GetLogin(),
+			repo:           event.GetRepo().GetName(),
+			headSHA:        headCommit.GetID(),
+		},
+		changed:   changed,
+		variables: variables,
+	}
+}
+
+// releaseEvent leaves the commit empty, since release payloads only name the tag. It's looked up separately, and
+// only when a subscription matches, because it takes a call to Github.
+func releaseEvent(event *github.ReleaseEvent) *webhookEvent {
 	release := event.GetRelease()
 
-	metadata = commonVariables("release", action, event.GetRepo().GetFullName(), event.GetRepo().GetCloneURL(),
-		"", "refs/tags/"+release.GetTagName())
+	variables := commonVariables("release", event.GetAction(), event.GetRepo().GetFullName(),
+		event.GetRepo().GetCloneURL(), "", "refs/tags/"+release.GetTagName())
 
-	maps.Copy(metadata, map[string]string{
+	maps.Copy(variables, map[string]string{
 		"GOFER_EXTENSION_GITHUB_RELEASE_TAG_NAME":         release.GetTagName(),
 		"GOFER_EXTENSION_GITHUB_RELEASE_TARGET_COMMITISH": release.GetTargetCommitish(),
 		"GOFER_EXTENSION_GITHUB_RELEASE_AUTHOR_LOGIN":     release.GetAuthor().GetLogin(),
@@ -111,5 +171,67 @@ func handleReleaseEvent(payload interface{}) (repo, action string, metadata map[
 		"GOFER_EXTENSION_GITHUB_RELEASE_PUBLISHED_AT":     release.GetPublishedAt().String(),
 	})
 
-	return event.GetRepo().GetFullName(), action, metadata, nil
+	return &webhookEvent{
+		kind:       "release",
+		action:     strings.ToLower(event.GetAction()),
+		repository: event.GetRepo().GetFullName(),
+		target: checkTarget{
+			installationID: event.GetInstallation().GetID(),
+			owner:          event.GetRepo().GetOwner().GetLogin(),
+			repo:           event.GetRepo().GetName(),
+		},
+		variables: variables,
+	}
+}
+
+// Github stops listing a pull request's files after this many.
+// https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files
+const maxPullRequestFiles = 3000
+
+// changedFiles returns the files the event changed, fetching a pull request's from Github the first time it's asked
+// for. Renamed files count under both names, so moving a file out of a folder counts as changing that folder.
+func (e *extension) changedFiles(event *webhookEvent) (*changedFiles, error) {
+	if event.changed != nil || event.changedErr != nil {
+		return event.changed, event.changedErr
+	}
+
+	if event.kind != "pull_request" || event.target.installationID == 0 {
+		event.changedErr = fmt.Errorf("can't list the files changed by this %s", event.kind)
+		return nil, event.changedErr
+	}
+
+	client := e.installationClient(event.target.installationID)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	changed := &changedFiles{files: []string{}}
+	listed := 0
+	opts := &github.ListOptions{PerPage: 100}
+
+	for {
+		files, resp, err := client.PullRequests.ListFiles(ctx, event.target.owner, event.target.repo,
+			event.pullRequestNumber, opts)
+		if err != nil {
+			event.changedErr = fmt.Errorf("could not list the pull request's files: %w", err)
+			return nil, event.changedErr
+		}
+
+		for _, file := range files {
+			listed++
+			changed.files = append(changed.files, file.GetFilename())
+			if previous := file.GetPreviousFilename(); previous != "" {
+				changed.files = append(changed.files, previous)
+			}
+		}
+
+		if resp.NextPage == 0 {
+			break
+		}
+		opts.Page = resp.NextPage
+	}
+
+	changed.complete = listed < maxPullRequestFiles
+	event.changed = changed
+	return changed, nil
 }

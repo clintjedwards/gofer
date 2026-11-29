@@ -248,16 +248,8 @@ func TestReportRunToGithubAPI(t *testing.T) {
 	}
 	e.config.GoferHost = gofer.URL
 
-	event := &github.PullRequestEvent{
-		Installation: &github.Installation{ID: github.Int64(1)},
-		Repo: &github.Repository{
-			Name:  github.String("gofer"),
-			Owner: &github.User{Login: github.String("clintjedwards")},
-		},
-		PullRequest: &github.PullRequest{Head: &github.PullRequestBranch{SHA: github.String("abc123")}},
-	}
-
-	e.reportRunToGithubAPI(testSub, pullRequestCheckTarget(event), 7)
+	target := checkTarget{installationID: 1, owner: "clintjedwards", repo: "gofer", headSHA: "abc123"}
+	e.reportRunToGithubAPI(testSub, target, 7)
 
 	if len(updates) != 3 {
 		t.Fatalf("expected Github to get a create and two updates, got %d calls: %v", len(updates), updates)
@@ -316,10 +308,8 @@ func TestParseCheckExternalID(t *testing.T) {
 
 func TestCheckSubscription(t *testing.T) {
 	e := &extension{
-		appID: 42,
-		subscriptions: map[string]map[string][]pipelineSubscription{
-			"pull_request_with_check": {"clintjedwards/gofer": {testSub}},
-		},
+		appID:         42,
+		subscriptions: map[string][]pipelineSubscription{"clintjedwards/gofer": {testSub}},
 	}
 
 	repo := &github.Repository{FullName: github.String("clintjedwards/gofer")}
@@ -377,10 +367,8 @@ func TestRunVariablesAndCancel(t *testing.T) {
 	defer gofer.Close()
 
 	e := &extension{
-		appID: 42,
-		subscriptions: map[string]map[string][]pipelineSubscription{
-			"pull_request_with_check": {"clintjedwards/gofer": {testSub}},
-		},
+		appID:         42,
+		subscriptions: map[string][]pipelineSubscription{"clintjedwards/gofer": {testSub}},
 	}
 	e.config.GoferHost = gofer.URL
 

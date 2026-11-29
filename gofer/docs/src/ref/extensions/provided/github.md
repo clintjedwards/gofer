@@ -43,29 +43,60 @@ pipeline.
 
 ## Pipeline Configuration
 
-| Key                | Default  | Description                                                                                                                                                             |
-| -------------------| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| repository         | Required | The Github repository you would like to listen for events from. The format is in the form.                                                                              |
-| event_filter       | Required | The event/action combination the pipeline will be triggered upon. It is presented in the form: `<event>/<action1>,<action2>...`. For events that do not have actions or if you simply want to trigger on any action, just putting the \<event\> will suffice. |
+Lists are comma separated, like `-s "events=push,pull_request"`.
 
-<div class="box note">
-  <div class="text">
-  <strong>Note:</strong>
+| Key                    | Default                         | Description                                                                                                  |
+| ---------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| repository             | Required                        | The repository to start runs for, like `clintjedwards/gofer`.                                                |
+| events                 | Required                        | Which events start runs: any of `push`, `pull_request`, and `release`.                                       |
+| branches               | every branch                    | Only start runs for pushes to these branches, and pull requests opened against them. See [filtering](#filtering-which-events-start-runs). |
+| tags                   | every tag                       | Only start runs for pushes of these tags.                                                                    |
+| paths                  | any change                      | Only start runs for pushes and pull requests that change a file matching these.                              |
+| pull_request_actions   | `opened,synchronize,reopened`   | Which [pull request actions](https://docs.github.com/en/webhooks/webhook-events-and-payloads#pull_request) start runs. The default is the ones that change the pull request's code. |
+| release_actions        | `published`                     | Which [release actions](https://docs.github.com/en/webhooks/webhook-events-and-payloads#release) start runs.  |
+| report_checks          | `true`                          | Whether each run is reported to Github as a [check](#checks) on the commit it ran for.                       |
+| cancel_superseded_runs | true for pull requests, false for pushes | Whether a new run cancels this subscription's unfinished runs for the same pull request or branch. See [superseded runs](#superseded-runs). |
 
-  <p>If you don't include actions on an event that has multiple, Gofer will be triggered on any action. You can
-  find a list of events and their actions here(Actions listed as 'activity type' in Github nomenclature.):
-  https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows</p>
-
-  </div>
-</div>
+Settings are checked when you subscribe, so a misspelled setting, event, or action is an error rather than a
+pipeline that quietly never runs.
 
 ### Example
+
+Run the tests on every pull request into `main`, and on every push to it:
 
 ```bash
 gofer pipeline subscribe simple github run-tests \
     -s "repository=clintjedwards/experimental" \
-    -s "event_filter=pull_request_with_check/opened,synchronize,reopened"
+    -s "events=push,pull_request" \
+    -s "branches=main"
 ```
+
+### Filtering which events start runs
+
+`branches`, `tags`, and `paths` take patterns, the same kind Github Actions uses. `*` matches anything but a `/`, and
+`**` matches anything, so `release/*` is `release/1.0` but not `release/1.0/hotfix`, and `src/**` is every file under
+`src`. `**/*.md` is every Markdown file, wherever it is.
+
+A pattern that starts with `!` excludes what it matches. Patterns are checked in order and the last one to match
+decides, so `docs/**,!docs/drafts/**` is everything in `docs` except its drafts. If the first pattern excludes, everything
+it doesn't exclude matches, so `!docs/**` on its own is any file outside `docs`.
+
+- **branches**: For a push, the branch pushed to. For a pull request, the branch it's opened against, so
+  `branches=main` means pull requests into `main`, whatever their own branch is called.
+- **tags**: For a push of a tag.
+- **paths**: For a push, the files its commits changed. For a pull request, the files it changes, which the extension
+  asks Github for when a subscription has `paths`. A renamed file counts under both names, so moving a file out of a
+  folder counts as a change to that folder.
+
+Pushes follow the same rule as Github Actions: if a subscription sets `branches` but not `tags`, pushes of tags don't
+start runs, and if it sets `tags` but not `branches`, pushes to branches don't. With neither, every push does. Releases
+aren't filtered by any of the three; use `release_actions` for those.
+
+When the extension can't tell which files changed, the run starts anyway. That happens when Github's list might be
+missing some, like a push of more than 2048 commits or a pull request that changes more than 3000 files, when a push
+has no commits of its own, like a new branch made from an existing one, or when asking Github for a pull request's
+files fails. Running when it didn't need to costs a run; not running would leave a change untested without anyone
+knowing.
 
 ### Pull requests from forks
 
@@ -77,16 +108,42 @@ public repository and have your pipeline run their code with your pipeline's sec
 repository takes write access, so pull requests from its own branches come from people who could already change the
 code.
 
-### Checks on pull requests
+### Superseded runs
 
-Subscribing to `pull_request_with_check` instead of `pull_request` reports each run back to the pull request as a
-Github check, named after the subscription. It follows the run from start to finish:
+When a new run starts for a pull request, usually because it got a new commit, the pull request's unfinished runs are
+cancelled, since the older commit is never going to merge and its result no longer matters. Only runs from the same
+subscription are cancelled, and only ones that started before the new run, so if two pushes land close together the
+newest run is the one that keeps going.
+
+Pushes don't cancel each other unless you turn it on, since a push to a branch like `main` might be deploying, and
+stopping a deploy halfway is worse than letting it finish. Set `cancel_superseded_runs` on the subscription to change
+either default:
+
+```bash
+# Only keep the newest run for each branch pushed to.
+gofer pipeline subscribe simple github build-branches \
+    -s "repository=clintjedwards/experimental" \
+    -s "events=push" \
+    -s "cancel_superseded_runs=true"
+```
+
+Releases and pushes to tags never cancel other runs. Re-running a check doesn't either, though a later push still
+cancels the re-run.
+
+### Checks
+
+Each run is reported to Github as a check on the commit it ran for, named after the subscription. Checks show on pull
+requests, next to commits in the repository's history, and on releases' commits. Set `report_checks=false` to turn
+them off. A draft release has no commit yet, so it doesn't get one.
+
+A check follows its run from start to finish:
 
 - **Queued** while the run waits to start.
 - **In progress** once it starts, with a table of its tasks that fills in as each one finishes, like
   `Run #12 is running: 2 of 5 tasks done`.
 - **Done** when the run ends, passing or failing with it. A run that was cancelled or skipped shows as cancelled, since
-  Github would count a skipped check as passing and let a pull request that requires it merge.
+  Github would count a skipped check as passing and let a pull request that requires it merge. A run cancelled because
+  a newer commit [superseded it](#superseded-runs) says which run replaced it.
 
 When a task fails, the check includes the last 50 lines of its output, so you can see what went wrong without leaving
 Github. If [`gofer_url`](#extension-configuration) is set, the check's "Details" link opens the run in Gofer.
@@ -103,7 +160,14 @@ Checks have the buttons you'd expect. Github only shows them to people with writ
   check from a subscription that's since been removed can't start runs.
 
 If the extension restarts while a run is going, for example because Gofer restarted, it stops following that run and
-the check stays in progress. Starting a new run gives the pull request a new check.
+the check stays in progress. Starting a new run gives the commit a new check.
+
+### Subscriptions the extension can't load
+
+The extension loads every subscription from Gofer when it starts. If one's settings aren't valid anymore, for example
+after an upgrade renamed a setting, the extension skips it and logs an error naming the pipeline, so the rest keep
+working. Gofer still shows the skipped subscription as active, so if a pipeline stops running, check
+`gofer extension logs github`. Remove the subscription and subscribe again with valid settings to fix it.
 
 ## Extension Configuration
 
@@ -117,7 +181,7 @@ The Github extension isn't installed by default. It requires a
 | app_key            | Required | yes    | The Github app's private key in PEM format, exactly as Github gives it to you.                                                                      |
 | app_webhook_secret | Required | yes    | The webhook secret set on the Github app. Gofer uses it to verify that webhooks really came from Github. It should be a long, random string.        |
 | gofer_url          |          | no     | Where people reach Gofer's web UI, like `https://gofer.example.com`. When set, each check run links to its run's page in Gofer. When not, check runs have no link. |
-| check_poll_interval_seconds | 5 | no | How often, in seconds, the extension checks on a run to keep its [check](#checks-on-pull-requests) up to date. Checking only calls Gofer; Github is only called when something about the check changed, so this doesn't affect Github's rate limits. |
+| check_poll_interval_seconds | 5 | no | How often, in seconds, the extension checks on a run to keep its [check](#checks) up to date. Checking only calls Gofer; Github is only called when something about the check changed, so this doesn't affect Github's rate limits. |
 
 Secret settings must be [global secret references](../index.html#secrets) like `global_secret{{github-app-key}}`.
 
@@ -319,6 +383,7 @@ git checkout FETCH_HEAD
 | `GOFER_EXTENSION_GITHUB_SHA`        | The commit to build. See below for what it is for each event.                       |
 | `GOFER_EXTENSION_GITHUB_REF`        | The full ref, like `refs/heads/main` or `refs/tags/v1.0.0`.                          |
 | `GOFER_EXTENSION_GITHUB_BRANCH`     | The branch name, like `main`. Empty when the ref is a tag.                           |
+| `GOFER_EXTENSION_GITHUB_SUBSCRIPTION` | The pipeline subscription that started the run, like `run-tests`.                  |
 
 What the commit and ref are for each event:
 
@@ -333,14 +398,9 @@ What the commit and ref are for each event:
 
 | Event        | Variables                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| pull_request | `GOFER_EXTENSION_GITHUB_PULLREQUEST_HEAD_REF`<br/>`GOFER_EXTENSION_GITHUB_PULLREQUEST_HEAD_SHA`<br/>`GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_USERNAME`<br/>`GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_EMAIL`<br/>`GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_NAME`                                                                                                                                                                          |
+| pull_request | `GOFER_EXTENSION_GITHUB_PULLREQUEST_NUMBER`<br/>`GOFER_EXTENSION_GITHUB_PULLREQUEST_BASE_REF`<br/>`GOFER_EXTENSION_GITHUB_PULLREQUEST_HEAD_REF`<br/>`GOFER_EXTENSION_GITHUB_PULLREQUEST_HEAD_SHA`<br/>`GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_USERNAME`<br/>`GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_EMAIL`<br/>`GOFER_EXTENSION_GITHUB_PULLREQUEST_AUTHOR_NAME`                                                                                                                                                                          |
 | push         | `GOFER_EXTENSION_GITHUB_HEAD_COMMIT_ID`<br/>`GOFER_EXTENSION_GITHUB_HEAD_COMMIT_AUTHOR_NAME`<br/>`GOFER_EXTENSION_GITHUB_HEAD_COMMIT_AUTHOR_EMAIL`<br/>`GOFER_EXTENSION_GITHUB_HEAD_COMMIT_AUTHOR_USERNAME`<br/>`GOFER_EXTENSION_GITHUB_HEAD_COMMIT_COMMITTER_NAME`<br/>`GOFER_EXTENSION_GITHUB_HEAD_COMMIT_COMMITTER_EMAIL`<br/>`GOFER_EXTENSION_GITHUB_HEAD_COMMIT_COMMITTER_USERNAME`                                                        |
 | release      | `GOFER_EXTENSION_GITHUB_RELEASE_TAG_NAME`<br/>`GOFER_EXTENSION_GITHUB_RELEASE_TARGET_COMMITISH`<br/>`GOFER_EXTENSION_GITHUB_RELEASE_AUTHOR_LOGIN`<br/>`GOFER_EXTENSION_GITHUB_RELEASE_CREATED_AT`<br/>`GOFER_EXTENSION_GITHUB_RELEASE_PUBLISHED_AT`                                                                                                                                                                                          |
-
-`pull_request_with_check` isn't a Github event. It starts runs on `pull_request` events, sets the same variables, and
-[reports each run as a check](#checks-on-pull-requests).
-
-
 
 <style>
 .box {

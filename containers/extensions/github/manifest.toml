@@ -38,15 +38,64 @@ default = "5"
 documentation = "How often, in seconds, the extension checks on a run to keep its Github check up to date. Checking only calls Gofer; Github is only called when something about the check changed, so this doesn't affect Github's rate limits."
 
 [[pipeline_subscription_params]]
-key = "event_filter"
-required = true
-secret = false
-default = ""
-documentation = "The event/action combination the pipeline will be triggered upon. It's presented in the form: <event>/<action>,<action2>... For events that do not have actions or if you simply want to trigger on any action, just putting the <event> wil suffice. To be clear if you don't include actions on an event that has multiple, Gofer will be triggered on any action. you can find a list of events and their actions here(Actions listed as 'activity type'): https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows."
-
-[[pipeline_subscription_params]]
 key = "repository"
 required = true
 secret = false
 default = ""
-documentation = "The repository the pipeline will be alerted for. The format is <organization>/<repository> Ex: clintjedwards/gofer"
+documentation = "The repository to start runs for, like clintjedwards/gofer."
+
+[[pipeline_subscription_params]]
+key = "events"
+required = true
+secret = false
+default = ""
+documentation = "Which events start runs, as a comma separated list of push, pull_request, and release. Pull requests from forks never start runs."
+
+[[pipeline_subscription_params]]
+key = "branches"
+required = false
+secret = false
+default = ""
+documentation = "Only start runs for pushes to these branches, and pull requests opened against them, as a comma separated list of patterns like main,release/*. Setting only this means pushes of tags don't start runs. Left unset, every branch does."
+
+[[pipeline_subscription_params]]
+key = "tags"
+required = false
+secret = false
+default = ""
+documentation = "Only start runs for pushes of these tags, as a comma separated list of patterns like v*. Setting only this means pushes to branches don't start runs. Left unset, every tag does."
+
+[[pipeline_subscription_params]]
+key = "paths"
+required = false
+secret = false
+default = ""
+documentation = "Only start runs for pushes and pull requests that change a file matching these, as a comma separated list of patterns like src/**,!src/docs/**. A pattern starting with ! excludes files instead. Releases ignore this. Left unset, any change does."
+
+[[pipeline_subscription_params]]
+key = "pull_request_actions"
+required = false
+secret = false
+default = "opened,synchronize,reopened"
+documentation = "Which pull request actions start runs, as a comma separated list like opened,labeled. Defaults to the ones that change the pull request's code."
+
+[[pipeline_subscription_params]]
+key = "release_actions"
+required = false
+secret = false
+default = "published"
+documentation = "Which release actions start runs, as a comma separated list like published,edited."
+
+[[pipeline_subscription_params]]
+key = "report_checks"
+required = false
+secret = false
+default = "true"
+documentation = "Whether each run is reported to Github as a check on the commit it ran for, which shows on pull requests and in the commit history. Set to true or false."
+
+[[pipeline_subscription_params]]
+key = "cancel_superseded_runs"
+required = false
+secret = false
+default = ""
+documentation = "Whether a new run cancels this subscription's unfinished runs for the same pull request or branch, like the run for a pull request's previous commit. Set to true or false. Left unset, pull requests cancel them and pushes don't, since a push to a branch like main might be deploying."

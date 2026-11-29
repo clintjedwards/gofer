@@ -103,15 +103,6 @@ type checkTarget struct {
 	headSHA        string
 }
 
-func pullRequestCheckTarget(event *github.PullRequestEvent) checkTarget {
-	return checkTarget{
-		installationID: event.GetInstallation().GetID(),
-		owner:          event.GetRepo().GetOwner().GetLogin(),
-		repo:           event.GetRepo().GetName(),
-		headSHA:        event.GetPullRequest().GetHead().GetSHA(),
-	}
-}
-
 // The identifier Github sends back when someone presses the check's cancel button.
 const cancelActionID = "cancel"
 
@@ -272,6 +263,11 @@ func (e *extension) reportRunToGithubAPI(sub pipelineSubscription, target checkT
 				update = buildCheckUpdate(sub, runID, run, tasks)
 
 				if run.State == "complete" {
+					if newRunID, superseded := e.takeSupersededBy(sub, runID); superseded &&
+						run.Status == "cancelled" {
+						update.title = fmt.Sprintf("Run #%d was cancelled; run #%d replaced it", runID, newRunID)
+					}
+
 					finalText = e.failedTaskLogs(sub, runID, tasks)
 					completedAt = time.UnixMilli(int64(run.Ended))
 					final = &update
@@ -393,11 +389,12 @@ func (e *extension) checkSubscription(repo *github.Repository, checkRun *github.
 		return pipelineSubscription{}, 0, fmt.Errorf("check %q: %w", checkRun.GetName(), err)
 	}
 
-	for _, repoMap := range e.subscriptions {
-		for _, sub := range repoMap[repo.GetFullName()] {
-			if sub.namespace == namespace && sub.pipeline == pipeline && sub.extensionLabel == checkRun.GetName() {
-				return sub, runID, nil
-			}
+	e.subscriptionsMu.RLock()
+	defer e.subscriptionsMu.RUnlock()
+
+	for _, sub := range e.subscriptions[repoKey(repo.GetFullName())] {
+		if sub.namespace == namespace && sub.pipeline == pipeline && sub.extensionLabel == checkRun.GetName() {
+			return sub, runID, nil
 		}
 	}
 
