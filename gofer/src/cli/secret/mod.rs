@@ -16,11 +16,17 @@ fn resolve_secret(secret: Option<String>, echo: bool) -> Result<String> {
         return Ok(secret);
     }
 
+    read_secret("Secret", echo)
+}
+
+/// Reads a secret value from stdin: in full when it's piped, so whole files work, or from a prompt labeled `label`
+/// with the typing hidden unless `echo` is set.
+pub(crate) fn read_secret(label: &str, echo: bool) -> Result<String> {
     let mut stdin = std::io::stdin();
     let input = if stdin.is_terminal() {
         // The spinner redraws its line constantly and would scribble over the prompt, so stop it while we ask.
         pause!();
-        let input = prompt_secret(&mut stdin, echo);
+        let input = prompt_secret(&mut stdin, label, echo);
         resume!();
         input?
     } else {
@@ -41,8 +47,8 @@ fn resolve_secret(secret: Option<String>, echo: bool) -> Result<String> {
     Ok(secret)
 }
 
-fn prompt_secret(stdin: &mut std::io::Stdin, echo: bool) -> Result<String> {
-    eprint!("Secret: ");
+fn prompt_secret(stdin: &mut std::io::Stdin, label: &str, echo: bool) -> Result<String> {
+    eprint!("{label}: ");
     std::io::stderr().flush()?;
 
     if echo {

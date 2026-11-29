@@ -1126,6 +1126,9 @@ pub enum InterpolationKind {
 
     /// pipeline_object{{\<key\>}}
     PipelineObject,
+
+    /// run_secret{{\<key\>}}, one of the secret variables the run was started with.
+    RunSecret,
 }
 
 /// A secret or object reference the user can fix: it doesn't exist, or isn't allowed where it's used. Lookups return
@@ -1221,6 +1224,9 @@ pub async fn fetch_pipeline_secret(
 /// Takes in a map of mixed plaintext and raw secret/store strings and populates it with
 /// the fetched strings for each type.
 ///
+/// `run_secrets` is the secret variables of the run the variables are for, or `None` when they aren't for a run, like a
+/// subscription's settings, where `run_secret{{}}` has nothing to refer to.
+///
 /// This takes the stores it reads from instead of [`ApiState`] so it can be tested without Docker.
 pub async fn interpolate_vars(
     storage: &storage::Db,
@@ -1229,6 +1235,7 @@ pub async fn interpolate_vars(
     namespace_id: &str,
     pipeline_id: &str,
     variables: &Vec<Variable>,
+    run_secrets: Option<&HashMap<String, String>>,
 ) -> Result<Vec<Variable>> {
     let mut variable_list = vec![];
 
@@ -1297,6 +1304,30 @@ pub async fn interpolate_vars(
                     source: variable.source.clone(),
                 });
             }
+            InterpolationKind::RunSecret => {
+                let Some(run_secrets) = run_secrets else {
+                    return Err(BadReference(format!(
+                        "run_secret{{{{{value}}}}} can only be used in a run's variables"
+                    ))
+                    .into());
+                };
+
+                // Secret variables are only ever kept in memory, so this is also what a run sees after Gofer
+                // restarts partway through it.
+                let Some(secret) = run_secrets.get(&value) else {
+                    return Err(BadReference(format!(
+                        "The run's secret variable '{value}' is gone. Gofer only keeps secret variables in memory, \
+                         so they don't survive Gofer restarting; start a new run"
+                    ))
+                    .into());
+                };
+
+                variable_list.push(Variable {
+                    key: variable.key.clone(),
+                    value: secret.clone(),
+                    source: variable.source.clone(),
+                });
+            }
         };
     }
 
@@ -1312,6 +1343,7 @@ pub async fn interpolate_vars(
 ///   - `pipeline_secret{{ example }}` for inserting from the pipeline secret store.
 ///   - `global_secret{{ example }}` for inserting from the global secret store.
 ///   - `pipeline_object{{ example }}` for inserting from the pipeline object store.
+///   - `run_secret{{ example }}` for inserting one of the run's secret variables.
 pub fn parse_interpolation_syntax(raw_input: &str) -> Option<(InterpolationKind, String)> {
     let raw_input = raw_input.trim();
 
@@ -1772,6 +1804,7 @@ mod tests {
             "default",
             "simple",
             &variables,
+            None,
         )
         .await
         .unwrap();
@@ -1798,6 +1831,7 @@ mod tests {
             "default",
             "simple",
             &vec![variable("HEADER", "pipeline_object{{logs_header}}")],
+            None,
         )
         .await
         .unwrap_err();
@@ -1837,9 +1871,52 @@ mod tests {
             "default",
             "simple",
             &vec![variable("SLACK", "global_secret{{slack_token}}")],
+            None,
         )
         .await;
 
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_interpolate_vars_run_secret() {
+        let storage = storage::tests::TestHarness::new().await;
+        let secret_store = secret_store::sqlite::tests::TestHarness::new().await;
+        let object_store = object_store::filesystem::tests::TestHarness::new().await;
+
+        let reference = vec![variable("TOKEN", "run_secret{{TOKEN}}")];
+        let interpolate = |run_secrets: Option<HashMap<String, String>>| {
+            let (storage, secret_store, object_store, reference) =
+                (&storage, &secret_store, &object_store, &reference);
+            async move {
+                interpolate_vars(
+                    storage,
+                    &secret_store.db,
+                    &object_store.db,
+                    "default",
+                    "simple",
+                    reference,
+                    run_secrets.as_ref(),
+                )
+                .await
+            }
+        };
+
+        let result = interpolate(Some(HashMap::from([(
+            "TOKEN".into(),
+            "secret value".into(),
+        )])))
+        .await
+        .unwrap();
+        assert_eq!(result[0].value, "secret value");
+
+        // After a restart the run's secrets are gone, which has to read as something the user can act on.
+        let err = interpolate(Some(HashMap::new())).await.unwrap_err();
+        assert!(err.downcast_ref::<BadReference>().is_some(), "{err}");
+        assert!(err.to_string().contains("start a new run"), "{err}");
+
+        // Outside a run, like in a subscription's settings, there's no run to read from.
+        let err = interpolate(None).await.unwrap_err();
+        assert!(err.downcast_ref::<BadReference>().is_some(), "{err}");
     }
 }

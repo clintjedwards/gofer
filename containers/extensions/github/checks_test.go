@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -199,7 +200,13 @@ func TestReportRunToGithubAPI(t *testing.T) {
 	var mu sync.Mutex
 	poll := 0
 
+	store := &fakeObjectStore{}
+
 	gofer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if store.serve(w, r) {
+			return
+		}
+
 		mu.Lock()
 		defer mu.Unlock()
 
@@ -247,9 +254,16 @@ func TestReportRunToGithubAPI(t *testing.T) {
 		clients:           map[int64]*github.Client{1: githubClient},
 	}
 	e.config.GoferHost = gofer.URL
+	e.config.ID = "github"
 
 	target := checkTarget{installationID: 1, owner: "clintjedwards", repo: "gofer", headSHA: "abc123"}
 	e.reportRunToGithubAPI(testSub, target, 7)
+
+	// The check is saved while it's being followed, so a restart can pick it up, and removed once it's finished.
+	key := trackedCheckKey("default", "simple", 7)
+	if !slices.Contains(store.written, key) || store.has(key) {
+		t.Errorf("expected %s to be saved and then removed; written: %v", key, store.written)
+	}
 
 	if len(updates) != 3 {
 		t.Fatalf("expected Github to get a create and two updates, got %d calls: %v", len(updates), updates)
@@ -358,6 +372,8 @@ func TestRunVariablesAndCancel(t *testing.T) {
 		case http.MethodGet:
 			fmt.Fprint(w, `{"run":{"variables":[
 				{"key":"GOFER_EXTENSION_GITHUB_SHA","value":"abc123","source":"run_options"},
+				{"key":"GOFER_EXTENSION_GITHUB_TOKEN","value":"run_secret{{GOFER_EXTENSION_GITHUB_TOKEN}}",
+					"source":"run_options"},
 				{"key":"FROM_CONFIG","value":"x","source":"pipeline_config"}]}}`)
 		case http.MethodDelete:
 			cancelled = true
@@ -372,7 +388,8 @@ func TestRunVariablesAndCancel(t *testing.T) {
 	}
 	e.config.GoferHost = gofer.URL
 
-	// Only what the extension passed in carries over to the re-run; Gofer sets the rest again itself.
+	// Only what the extension passed in carries over to the re-run; Gofer sets the rest again itself. The old run's
+	// secret variables are gone, so the reference to its token doesn't carry over either.
 	variables, err := e.runVariables(testSub, 7)
 	if err != nil {
 		t.Fatal(err)

@@ -87,6 +87,10 @@ pub async fn complete_queued_run(
 
     if completed {
         api_state
+            .orchestrator
+            .forget_run_secrets(namespace_id, pipeline_id, run_id);
+
+        api_state
             .event_bus
             .clone()
             .publish(event_utils::Kind::CompletedRun {

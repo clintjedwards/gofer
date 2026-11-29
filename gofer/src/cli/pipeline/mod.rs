@@ -42,6 +42,10 @@ pub enum PipelineCommands {
         #[arg(short, long)]
         variable: Vec<String>,
 
+        /// Name of a variable to pass to your run whose value is kept secret; see `gofer run start --help`.
+        #[arg(long, value_name = "KEY")]
+        secret_variable: Vec<String>,
+
         /// Start the run even if today is one of the pipeline's skip dates.
         #[arg(short, long)]
         force: bool,
@@ -196,9 +200,10 @@ impl Cli {
             PipelineCommands::Run {
                 id,
                 variable,
+                secret_variable,
                 force,
             } => {
-                self.pipeline_run(command.namespace, &id, variable, force)
+                self.run_start(command.namespace, &id, variable, secret_variable, force)
                     .await
             }
             PipelineCommands::Enable { id } => self.pipeline_enable(command.namespace, &id).await,
@@ -519,16 +524,6 @@ impl Cli {
         }
         println!("{}", content.trim_end());
         Ok(())
-    }
-
-    pub async fn pipeline_run(
-        &self,
-        namespace_id: Option<String>,
-        id: &str,
-        variables: Vec<String>,
-        force: bool,
-    ) -> Result<()> {
-        self.run_start(namespace_id, id, variables, force).await
     }
 
     pub async fn pipeline_enable(&self, namespace_id: Option<String>, id: &str) -> Result<()> {

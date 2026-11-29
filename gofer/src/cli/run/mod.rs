@@ -11,6 +11,7 @@ use colored::Colorize;
 use comfy_table::{Cell, CellAlignment, Color, ContentArrangement};
 use polyfmt::{println, success};
 use std::collections::HashMap;
+use std::io::IsTerminal;
 
 #[derive(Debug, Args, Clone)]
 pub struct RunSubcommands {
@@ -76,6 +77,13 @@ pub enum RunCommands {
         #[arg(short, long)]
         variable: Vec<String>,
 
+        /// Name of a variable to pass to your run whose value is kept secret. Gofer asks for each value with the
+        /// typing hidden, or reads it from stdin when only one is given, so it stays out of your shell history. The
+        /// value is never stored: the run shows `run_secret{{KEY}}` in its place, and it's lost if Gofer restarts
+        /// before the run's tasks start.
+        #[arg(long, value_name = "KEY")]
+        secret_variable: Vec<String>,
+
         /// Start the run even if today is one of the pipeline's skip dates.
         #[arg(short, long)]
         force: bool,
@@ -117,10 +125,17 @@ impl Cli {
             RunCommands::Start {
                 pipeline_id,
                 variable,
+                secret_variable,
                 force,
             } => {
-                self.run_start(command.namespace, &pipeline_id, variable, force)
-                    .await
+                self.run_start(
+                    command.namespace,
+                    &pipeline_id,
+                    variable,
+                    secret_variable,
+                    force,
+                )
+                .await
             }
             RunCommands::Cancel {
                 pipeline_id,
@@ -407,6 +422,7 @@ impl Cli {
         namespace_id: Option<String>,
         pipeline_id: &str,
         variables: Vec<String>,
+        secret_variables: Vec<String>,
         force: bool,
     ) -> Result<()> {
         let namespace = match namespace_id {
@@ -431,6 +447,20 @@ impl Cli {
             }
         }
 
+        // Piped input is read in full for a single value, so there's no way to split it between several.
+        if secret_variables.len() > 1 && !std::io::stdin().is_terminal() {
+            bail!(
+                "stdin can only hold the value of one --secret-variable; run this in a terminal to be asked for each"
+            );
+        }
+
+        let mut secret_variable_map = HashMap::new();
+        for key in secret_variables {
+            let value = crate::cli::secret::read_secret(&key, false)
+                .with_context(|| format!("Could not read the value of secret variable '{key}'"))?;
+            secret_variable_map.insert(key, value);
+        }
+
         let response = self
             .client
             .start_run(
@@ -438,6 +468,7 @@ impl Cli {
                 pipeline_id,
                 &gofer_sdk::api::types::StartRunRequest {
                     variables: variable_map,
+                    secret_variables: secret_variable_map,
                     force,
                 },
             )

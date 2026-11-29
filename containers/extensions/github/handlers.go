@@ -27,6 +27,9 @@ type webhookEvent struct {
 	// its payload, so it's filled in once a subscription matches.
 	target checkTarget
 
+	// Github's ID for the repository, which the token each run gets is limited to.
+	repositoryID int64
+
 	// Set for pull requests, to list their changed files.
 	pullRequestNumber int
 
@@ -90,6 +93,7 @@ func pullRequestEvent(event *github.PullRequestEvent) *webhookEvent {
 		kind:              "pull_request",
 		action:            strings.ToLower(event.GetAction()),
 		repository:        event.GetRepo().GetFullName(),
+		repositoryID:      event.GetRepo().GetID(),
 		branch:            pullRequest.GetBase().GetRef(),
 		pullRequestNumber: event.GetNumber(),
 		target: checkTarget{
@@ -140,10 +144,11 @@ func pushEvent(event *github.PushEvent) *webhookEvent {
 	}
 
 	return &webhookEvent{
-		kind:       "push",
-		repository: event.GetRepo().GetFullName(),
-		branch:     variables["GOFER_EXTENSION_GITHUB_BRANCH"],
-		tag:        tag,
+		kind:         "push",
+		repository:   event.GetRepo().GetFullName(),
+		repositoryID: event.GetRepo().GetID(),
+		branch:       variables["GOFER_EXTENSION_GITHUB_BRANCH"],
+		tag:          tag,
 		target: checkTarget{
 			installationID: event.GetInstallation().GetID(),
 			owner:          event.GetRepo().GetOwner().GetLogin(),
@@ -172,9 +177,10 @@ func releaseEvent(event *github.ReleaseEvent) *webhookEvent {
 	})
 
 	return &webhookEvent{
-		kind:       "release",
-		action:     strings.ToLower(event.GetAction()),
-		repository: event.GetRepo().GetFullName(),
+		kind:         "release",
+		action:       strings.ToLower(event.GetAction()),
+		repository:   event.GetRepo().GetFullName(),
+		repositoryID: event.GetRepo().GetID(),
 		target: checkTarget{
 			installationID: event.GetInstallation().GetID(),
 			owner:          event.GetRepo().GetOwner().GetLogin(),

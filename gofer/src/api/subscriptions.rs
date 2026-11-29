@@ -1005,6 +1005,7 @@ async fn subscribe_extension(
                 source: VariableSource::PipelineConfig,
             })
             .collect(),
+        None,
     )
     .await
     {

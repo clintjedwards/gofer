@@ -50,6 +50,9 @@ type extension struct {
 	// and each webhook names its installation, so per installation clients are built from this as events arrive.
 	appTransport *ghinstallation.AppsTransport
 
+	// Acts as the app itself rather than one of its installations, which is what making installation tokens takes.
+	appClient *github.Client
+
 	// Installation clients by installation ID. They're kept because each one caches its installation token, which
 	// is good for an hour; making a new client per event would mint a new token every time.
 	clientsMu sync.Mutex
@@ -61,11 +64,6 @@ type extension struct {
 	// subscriptionsMu.
 	subscriptionsMu sync.RWMutex
 	subscriptions   map[string][]pipelineSubscription
-
-	// Runs cancelled because a newer run replaced them, by their check's external ID, so their check can say so.
-	// Gofer doesn't record why a run was cancelled.
-	supersededMu sync.Mutex
-	superseded   map[string]uint64
 
 	config extsdk.ExtensionSystemConfig
 }
@@ -112,6 +110,7 @@ func newExtension() *extension {
 		checkPollInterval: time.Duration(pollSeconds) * time.Second,
 		appID:             int64(app),
 		appTransport:      appTransport,
+		appClient:         github.NewClient(&http.Client{Transport: appTransport}),
 		clients:           map[int64]*github.Client{},
 		config:            config,
 		subscriptions:     map[string][]pipelineSubscription{},
@@ -141,6 +140,8 @@ func newExtension() *extension {
 					"subscribed again with valid settings")
 		}
 	}
+
+	go extension.resumeTrackedChecks()
 
 	return extension
 }
@@ -291,7 +292,7 @@ func (e *extension) installationClient(installationID int64) *github.Client {
 }
 
 var documentation = extsdk.Documentation{
-	Body: "You can find more information on this extension at the official Gofer docs site: https://gofer.clintjedwards.com/docs/ref/extensions/provided/github.html",
+	Body: "You can find more information on this extension at the official Gofer docs site: https://gofer.clintjedwards.com/docs/ref/extensions/provided/github/index.html",
 	PipelineSubscriptionParams: []extsdk.Parameter{
 		{
 			Key:           ParameterRepository,
@@ -502,6 +503,9 @@ func (e *extension) ExternalEvent(_ context.Context, request extsdk.ExternalEven
 		return nil
 	}
 
+	// One token covers every run the event starts, since they're all for the same repository.
+	secretVariables := e.runSecretVariables(event.target.installationID, event.repositoryID)
+
 	if release, ok := parsedPayload.(*github.ReleaseEvent); ok {
 		sha, err := e.releaseCommit(release)
 		if err != nil {
@@ -528,7 +532,7 @@ func (e *extension) ExternalEvent(_ context.Context, request extsdk.ExternalEven
 		variables := maps.Clone(event.variables)
 		variables["GOFER_EXTENSION_GITHUB_SUBSCRIPTION"] = sub.extensionLabel
 
-		runID, err := e.startRun(sub, variables)
+		runID, err := e.startRun(sub, variables, secretVariables)
 		if err != nil {
 			log.Error().Err(err).Msg("could not start new run")
 			continue
@@ -549,9 +553,12 @@ func (e *extension) ExternalEvent(_ context.Context, request extsdk.ExternalEven
 	return nil
 }
 
-// startRun starts a run of the subscription's pipeline and returns its ID.
-func (e *extension) startRun(sub pipelineSubscription, variables map[string]string) (uint64, error) {
-	client, err := sdk.NewClientWithHeaders(e.config.GoferHost, e.config.Secret, sdk.GoferAPIVersion0)
+// startRun starts a run of the subscription's pipeline and returns its ID. Secret variables reach the run's tasks
+// like any other, but Gofer never stores or shows their values.
+func (e *extension) startRun(sub pipelineSubscription, variables, secretVariables map[string]string) (uint64,
+	error,
+) {
+	client, err := e.goferClient()
 	if err != nil {
 		return 0, err
 	}
@@ -565,7 +572,17 @@ func (e *extension) startRun(sub pipelineSubscription, variables map[string]stri
 		} `json:"run"`
 	}{}
 
-	resp, err := client.StartRun(ctx, sub.namespace, sub.pipeline, sdk.StartRunRequest{Variables: variables})
+	// The request is written out here instead of using the SDK's StartRunRequest, since the SDK version this
+	// extension builds against is older than secret variables.
+	body, err := json.Marshal(struct {
+		Variables       map[string]string `json:"variables"`
+		SecretVariables map[string]string `json:"secret_variables"`
+	}{Variables: variables, SecretVariables: secretVariables})
+	if err != nil {
+		return 0, err
+	}
+
+	resp, err := client.StartRunWithBody(ctx, sub.namespace, sub.pipeline, "application/json", bytes.NewReader(body))
 	if err := decodeGoferResponse(resp, err, &started); err != nil {
 		return 0, err
 	}

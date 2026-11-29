@@ -397,7 +397,15 @@ impl RunShepherd {
     ///
     /// At first glance this may seem like it could happen earlier, but it's important that it runs only after a
     /// task's parents have finished; this lets one task pass variables to the tasks downstream of it.
+    ///
+    /// The run's secret variables are looked up by this run's own ID, so a task can only ever read its own run's.
     async fn resolve_variables(&self, env_vars: Vec<Variable>) -> Result<Vec<Variable>> {
+        let run_secrets = self.api_state.orchestrator.run_secrets(
+            &self.pipeline.metadata.namespace_id,
+            &self.pipeline.metadata.pipeline_id,
+            self.run.run_id,
+        );
+
         interpolate_vars(
             &self.api_state.storage,
             self.api_state.secret_store.as_ref(),
@@ -405,6 +413,7 @@ impl RunShepherd {
             &self.pipeline.metadata.namespace_id,
             &self.pipeline.metadata.pipeline_id,
             &env_vars,
+            Some(&run_secrets),
         )
         .await
     }

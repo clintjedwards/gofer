@@ -175,8 +175,9 @@ When a container is run by Gofer, its environment variables come from three plac
 
 1. **Run variables:** Values passed in when a run is started. You can pass them yourself with
    `gofer pipeline run my-pipeline -v KEY=VALUE` (repeat `-v` for more than one), and extensions pass them in when
-   they start a run; the [github extension](../extensions/provided/github.md), for example, passes in details about
-   the commit that triggered it.
+   they start a run; the [github extension](../extensions/provided/github/index.html), for example, passes in
+   details about the commit that triggered it. A value that shouldn't be stored or shown, like a token, can be passed
+   as a [secret run variable](#secret-run-variables) instead.
 2. **Your pipeline configuration:** Values you set with the `Variables` function on a task.
 3. **Gofer's system variables:** Values Gofer sets on every task, listed below.
 
@@ -236,6 +237,7 @@ string yourself:
 | `sdk.PipelineSecret(key)` | `pipeline_secret(key)` | `pipeline_secret{{key}}` | This pipeline's secrets.                                           |
 | `sdk.GlobalSecret(key)`   | `global_secret(key)`   | `global_secret{{key}}`   | Global secrets. The secret has to allow your pipeline's namespace. |
 | `sdk.PipelineObject(key)` | `pipeline_object(key)` | `pipeline_object{{key}}` | This pipeline's objects.                                           |
+|                           |                        | `run_secret{{key}}`      | The run's [secret run variables](#secret-run-variables).          |
 
 ```go
 sdk.NewTask("deploy", "my-org/deployer:1.4").
@@ -273,3 +275,29 @@ The high level flow is:
 4. Gofer loads the task's image into Docker from what `gofer up` uploaded, if Docker doesn't have it already.
 5. Gofer starts the container, with the variables as environment variables, the run's folder at `/gofer/run`, and
    the `gofer` CLI at `/gofer/bin/gofer`.
+
+### Secret run variables
+
+Whoever starts a run can hand its tasks a value that's never stored or shown, like a short-lived token. They reach
+every task in the run as environment variables, like any other run variable, but Gofer only keeps their values in
+memory, and only until the run ends. Everywhere the run's variables are shown, like `gofer run get`, the API, and
+the web UI, a secret one shows as `run_secret{{KEY}}` instead of its value. That's also all a task execution saves.
+
+```bash
+gofer run start my-pipeline --secret-variable API_KEY   # Prompts for the value, keeping it out of shell history.
+```
+
+Repeat `--secret-variable` for more than one, and you're asked for each. A single value can also be piped in, like
+`gofer run start my-pipeline --secret-variable API_KEY < key.txt`. Through the API, they're the `secret_variables`
+field of the request that starts a run. They follow the same rules as plain run variables, and a name can't be both.
+The [github extension](../extensions/provided/github/variables.html) uses this to give each run a token for cloning
+private repositories.
+
+Since the values only live in memory:
+
+- **Gofer restarting loses them.** Any task in the run that hadn't started yet fails, saying the secret variable is
+  gone, and the run has to be started again. Letting runs finish before restarting Gofer avoids this.
+- **Re-running a run doesn't bring them back.** A token would usually have expired by then anyway; start the new run
+  from wherever the first one came from, like the github extension's re-run button, which passes in new ones.
+- `run_secret{{KEY}}` only means something inside a run. Used anywhere else, like a subscription's settings, it's an
+  error.

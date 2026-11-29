@@ -48,6 +48,7 @@ use crate::{
     secret_store, storage,
 };
 
+use dashmap::DashMap;
 use std::collections::HashMap;
 use std::sync::{Arc, atomic};
 use thiserror::Error;
@@ -93,16 +94,65 @@ pub enum OrchestratorError {
 /// a run wakes it straight away.
 const DISPATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// What a run is started with, besides which pipeline it's for and who started it. It doesn't derive `Debug`, so the
+/// secret variables can't end up in a log by accident.
+#[derive(Default)]
+pub struct NewRunOptions {
+    pub variables: HashMap<String, String>,
+
+    /// Kept only in memory; see [`Orchestrator::run_secrets`].
+    pub secret_variables: HashMap<String, String>,
+
+    /// Start the run even on one of the pipeline's skip dates.
+    pub force: bool,
+}
+
+/// A run's secret variables. Its `Debug` only shows the keys, so logging the orchestrator can't leak a value.
+#[derive(Default, Clone)]
+struct RunSecrets(HashMap<String, String>);
+
+impl std::fmt::Debug for RunSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Orchestrator {
     /// Wakes the dispatcher when something it cares about changes: a run was queued or finished, or runs were
     /// unpaused.
     dispatch_notify: Arc<Notify>,
+
+    /// The secret variables of each run that was started with some, by namespace, pipeline, and run ID, until the run
+    /// ends. They're only ever kept here, never written to storage, so there's nothing on disk to clean up or leak
+    /// later. The run's variables refer to them as `run_secret{{KEY}}`, which tasks fill in from here when their
+    /// container starts. That's why they can't just be filled in when the run starts: a task's container only starts
+    /// once its parents finish, which can be well into the run.
+    run_secrets: DashMap<(String, String, u64), RunSecrets>,
 }
 
 impl Orchestrator {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The secret variables a run was started with. Empty if it had none, or if Gofer restarted since it started.
+    pub fn run_secrets(
+        &self,
+        namespace_id: &str,
+        pipeline_id: &str,
+        run_id: u64,
+    ) -> HashMap<String, String> {
+        self.run_secrets
+            .get(&(namespace_id.to_string(), pipeline_id.to_string(), run_id))
+            .map(|secrets| secrets.0.clone())
+            .unwrap_or_default()
+    }
+
+    /// Drops a run's secret variables once it's over, since nothing can use them anymore.
+    pub fn forget_run_secrets(&self, namespace_id: &str, pipeline_id: &str, run_id: u64) {
+        self.run_secrets
+            .remove(&(namespace_id.to_string(), pipeline_id.to_string(), run_id));
     }
 
     /// Asks the dispatcher to look at the queue. If it's busy, it looks again once it's done, so a wake-up is never
@@ -136,9 +186,14 @@ impl Orchestrator {
         namespace_id: &str,
         pipeline_id: &str,
         initiator: runs::Initiator,
-        variables: HashMap<String, String>,
-        force: bool,
+        options: NewRunOptions,
     ) -> std::result::Result<runs::Run, OrchestratorError> {
+        let NewRunOptions {
+            variables,
+            secret_variables,
+            force,
+        } = options;
+
         if api_state
             .ignore_pipeline_run_events
             .load(atomic::Ordering::SeqCst)
@@ -359,6 +414,13 @@ impl Orchestrator {
                     value,
                     source: VariableSource::RunOptions,
                 })
+                // The run only records a reference to each secret, so anyone who can read the run sees which
+                // variables were secret but never their values.
+                .chain(secret_variables.keys().map(|key| Variable {
+                    key: key.clone(),
+                    value: format!("run_secret{{{{{key}}}}}"),
+                    source: VariableSource::RunOptions,
+                }))
                 .collect(),
             token_id,
         );
@@ -444,7 +506,20 @@ impl Orchestrator {
             return Err(OrchestratorError::DatabaseGeneralError(e));
         };
 
+        // Stored before the run is committed, since the dispatcher can start it, and its tasks look for these, as
+        // soon as it can see it.
+        let run_key = (
+            namespace_id.to_string(),
+            pipeline_id.to_string(),
+            new_run.run_id,
+        );
+        if !secret_variables.is_empty() {
+            self.run_secrets
+                .insert(run_key.clone(), RunSecrets(secret_variables));
+        }
+
         if let Err(e) = tx.commit().await {
+            self.run_secrets.remove(&run_key);
             return Err(OrchestratorError::DatabaseGeneralError(
                 storage::StorageError::Connection(e.to_string()),
             ));

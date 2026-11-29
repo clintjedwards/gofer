@@ -187,9 +187,7 @@ func (e *extension) runURL(sub pipelineSubscription, runID uint64) *string {
 	return github.String(fmt.Sprintf("%s/run.html?%s", e.goferURL, query.Encode()))
 }
 
-// reportRunToGithubAPI keeps a check run on a commit up to date with a Gofer run, from queued until it finishes. It
-// checks on the run every check_poll_interval_seconds but only calls Github when what the check shows has changed,
-// which is a handful of times per run, so how often it checks doesn't count against Github's rate limits.
+// reportRunToGithubAPI creates a check run on a commit for a Gofer run, then follows the run until it finishes.
 func (e *extension) reportRunToGithubAPI(sub pipelineSubscription, target checkTarget, runID uint64) {
 	log := log.With().Str("namespace_id", sub.namespace).Str("pipeline_id", sub.pipeline).
 		Str("pipeline_subscription_id", sub.extensionLabel).Uint64("run_id", runID).Logger()
@@ -201,31 +199,78 @@ func (e *extension) reportRunToGithubAPI(sub pipelineSubscription, target checkT
 			"from. Make sure the webhook is the one set on the Github app, not one added to the repository")
 		return
 	}
-	client := e.installationClient(target.installationID)
 
-	goferClient, err := sdk.NewClientWithHeaders(e.config.GoferHost, e.config.Secret, sdk.GoferAPIVersion0)
-	if err != nil {
-		log.Error().Err(err).Msg("could not establish Gofer client")
-		return
-	}
-
-	last := buildCheckUpdate(sub, runID, goferRun{State: "pending"}, nil)
+	queued := buildCheckUpdate(sub, runID, goferRun{State: "pending"}, nil)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	checkRun, _, err := client.Checks.CreateCheckRun(ctx, target.owner, target.repo, github.CreateCheckRunOptions{
-		Name:       sub.extensionLabel,
-		HeadSHA:    target.headSHA,
-		DetailsURL: e.runURL(sub, runID),
-		ExternalID: github.String(checkExternalID(sub, runID)),
-		Status:     github.String(last.status),
-		Output:     &github.CheckRunOutput{Title: github.String(last.title), Summary: github.String(last.summary)},
-		Actions:    checkActions(last.status),
-	})
+	checkRun, _, err := e.installationClient(target.installationID).Checks.CreateCheckRun(ctx, target.owner,
+		target.repo, github.CreateCheckRunOptions{
+			Name:       sub.extensionLabel,
+			HeadSHA:    target.headSHA,
+			DetailsURL: e.runURL(sub, runID),
+			ExternalID: github.String(checkExternalID(sub, runID)),
+			Status:     github.String(queued.status),
+			Output: &github.CheckRunOutput{
+				Title:   github.String(queued.title),
+				Summary: github.String(queued.summary),
+			},
+			Actions: checkActions(queued.status),
+		})
 	cancel()
 	if err != nil {
 		log.Error().Err(err).Msg("could not create check run")
 		return
 	}
+
+	check := trackedCheck{
+		Namespace:      sub.namespace,
+		Pipeline:       sub.pipeline,
+		Subscription:   sub.extensionLabel,
+		RunID:          runID,
+		CheckRunID:     checkRun.GetID(),
+		InstallationID: target.installationID,
+		Owner:          target.owner,
+		Repo:           target.repo,
+		HeadSHA:        target.headSHA,
+	}
+
+	if err := e.saveTrackedCheck(check); err != nil {
+		log.Warn().Err(err).Msg("could not save the check to the extension's object store; if the extension " +
+			"restarts before the run finishes, the check will stay in progress")
+	}
+
+	e.followCheck(check)
+}
+
+// followCheck keeps a check run up to date with its Gofer run until the run finishes, then stops tracking it. It
+// checks on the run every check_poll_interval_seconds but only calls Github when what the check shows has changed,
+// which is a handful of times per run, so how often it checks doesn't count against Github's rate limits.
+func (e *extension) followCheck(check trackedCheck) {
+	sub := check.subscription()
+	target := check.target()
+	runID := check.RunID
+
+	log := log.With().Str("namespace_id", sub.namespace).Str("pipeline_id", sub.pipeline).
+		Str("pipeline_subscription_id", sub.extensionLabel).Uint64("run_id", runID).Logger()
+
+	// Every way this ends, finished or given up on, is one a restart shouldn't pick back up.
+	defer func() {
+		if err := e.deleteTrackedCheck(check); err != nil {
+			log.Warn().Err(err).Msg("could not remove a finished check from the extension's object store")
+		}
+	}()
+
+	client := e.installationClient(target.installationID)
+
+	goferClient, err := e.goferClient()
+	if err != nil {
+		log.Error().Err(err).Msg("could not establish Gofer client")
+		return
+	}
+
+	// What the check was created with. A check picked back up after a restart may have moved on since, which just
+	// means the first poll sends an update that changes nothing.
+	last := buildCheckUpdate(sub, runID, goferRun{State: "pending"}, nil)
 
 	ticker := time.NewTicker(e.checkPollInterval)
 	defer ticker.Stop()
@@ -263,9 +308,14 @@ func (e *extension) reportRunToGithubAPI(sub pipelineSubscription, target checkT
 				update = buildCheckUpdate(sub, runID, run, tasks)
 
 				if run.State == "complete" {
-					if newRunID, superseded := e.takeSupersededBy(sub, runID); superseded &&
-						run.Status == "cancelled" {
-						update.title = fmt.Sprintf("Run #%d was cancelled; run #%d replaced it", runID, newRunID)
+					// Read again rather than using what this started with, since the run that replaced this one
+					// started after it.
+					if run.Status == "cancelled" {
+						if saved, exists, err := e.loadTrackedCheck(sub.namespace, sub.pipeline, runID); err == nil &&
+							exists && saved.SupersededBy != 0 {
+							update.title = fmt.Sprintf("Run #%d was cancelled; run #%d replaced it", runID,
+								saved.SupersededBy)
+						}
 					}
 
 					finalText = e.failedTaskLogs(sub, runID, tasks)
@@ -297,7 +347,7 @@ func (e *extension) reportRunToGithubAPI(sub pipelineSubscription, target checkT
 			}
 		}
 
-		if err := updateCheckRun(client, target, checkRun.GetID(), opts); err != nil {
+		if err := updateCheckRun(client, target, check.CheckRunID, opts); err != nil {
 			failures++
 			if failures >= maxCheckUpdateFailures {
 				log.Error().Err(err).Int("attempts", failures).Msg("could not update check run; giving up on it")
@@ -423,7 +473,8 @@ func (e *extension) rerunCheck(installationID int64, repo *github.Repository, ch
 		return &extsdk.HttpError{StatusCode: http.StatusBadGateway, Message: err.Error()}
 	}
 
-	runID, err := e.startRun(sub, variables)
+	// The old run's token is gone, and would have expired by now anyway, so the new run gets its own.
+	runID, err := e.startRun(sub, variables, e.runSecretVariables(installationID, repo.GetID()))
 	if err != nil {
 		log.Error().Err(err).Msg("could not start a new run for a re-run check")
 		return &extsdk.HttpError{StatusCode: http.StatusBadGateway, Message: err.Error()}
@@ -442,9 +493,11 @@ func (e *extension) rerunCheck(installationID int64, repo *github.Repository, ch
 }
 
 // runVariables returns the variables a run was started with. These are the ones the extension passed when it
-// started it, like GOFER_EXTENSION_GITHUB_SHA; Gofer's own variables are set again for every run.
+// started it, like GOFER_EXTENSION_GITHUB_SHA; Gofer's own variables are set again for every run. References to the
+// run's secret variables are left out, since those values are gone once a run ends; whatever re-runs it passes in
+// new ones.
 func (e *extension) runVariables(sub pipelineSubscription, runID uint64) (map[string]string, error) {
-	client, err := sdk.NewClientWithHeaders(e.config.GoferHost, e.config.Secret, sdk.GoferAPIVersion0)
+	client, err := e.goferClient()
 	if err != nil {
 		return nil, err
 	}
@@ -469,7 +522,7 @@ func (e *extension) runVariables(sub pipelineSubscription, runID uint64) (map[st
 
 	variables := map[string]string{}
 	for _, variable := range run.Run.Variables {
-		if variable.Source == "run_options" {
+		if variable.Source == "run_options" && !isRunSecretReference(variable.Value) {
 			variables[variable.Key] = variable.Value
 		}
 	}
@@ -492,7 +545,7 @@ func (e *extension) cancelCheck(repo *github.Repository, checkRun *github.CheckR
 		Str("pipeline_subscription_id", sub.extensionLabel).Uint64("run_id", runID).
 		Str("requested_by", requestedBy).Logger()
 
-	client, err := sdk.NewClientWithHeaders(e.config.GoferHost, e.config.Secret, sdk.GoferAPIVersion0)
+	client, err := e.goferClient()
 	if err != nil {
 		log.Error().Err(err).Msg("could not establish Gofer client")
 		return &extsdk.HttpError{StatusCode: http.StatusInternalServerError, Message: err.Error()}

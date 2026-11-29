@@ -11,6 +11,11 @@ site-url = "/docs/"
 git-repository-url = "https://github.com/clintjedwards/gofer"
 additional-css = ["api-docs.css"]
 
+# Pages that moved, so old links still land somewhere. Paths are from the book's root; targets are relative to the
+# old page.
+[output.html.redirect]
+"/ref/extensions/provided/github.html" = "github/index.html"
+
 [output.linkcheck]
 # Keep this until [this bug](https://github.com/rust-lang/mdBook/issues/984) gets fixed
 exclude = ['index\.html']

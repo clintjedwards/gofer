@@ -131,7 +131,14 @@ func TestCancelSupersededRuns(t *testing.T) {
 	var mu sync.Mutex
 	cancelled := []string{}
 
+	store := &fakeObjectStore{}
+	store.put(t, trackedCheck{Namespace: "default", Pipeline: "simple", Subscription: "ci", RunID: 7})
+
 	gofer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if store.serve(w, r) {
+			return
+		}
+
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/namespaces/default/pipelines/simple/runs":
 			if r.URL.Query().Get("reverse") != "true" {
@@ -152,6 +159,7 @@ func TestCancelSupersededRuns(t *testing.T) {
 
 	e := &extension{}
 	e.config.GoferHost = gofer.URL
+	e.config.ID = "github"
 
 	sub := testSub
 	sub.reportChecks = true
@@ -167,7 +175,9 @@ func TestCancelSupersededRuns(t *testing.T) {
 		t.Errorf("expected only run 7 to be cancelled, got %v", cancelled)
 	}
 
-	if newRunID, ok := e.takeSupersededBy(sub, 7); !ok || newRunID != 8 {
-		t.Errorf("expected run 7's check to know run 8 replaced it, got %d (ok: %v)", newRunID, ok)
+	// Kept with the check rather than in memory, so it's still known if the extension restarts before run 7 ends.
+	check, exists, err := e.loadTrackedCheck("default", "simple", 7)
+	if err != nil || !exists || check.SupersededBy != 8 {
+		t.Errorf("expected run 7's check to know run 8 replaced it, got %+v (exists: %v, err: %v)", check, exists, err)
 	}
 }

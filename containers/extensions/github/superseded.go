@@ -74,7 +74,7 @@ func (e *extension) cancelSupersededRuns(sub pipelineSubscription, runID uint64,
 	log := log.With().Str("namespace_id", sub.namespace).Str("pipeline_id", sub.pipeline).
 		Str("pipeline_subscription_id", sub.extensionLabel).Uint64("run_id", runID).Logger()
 
-	client, err := sdk.NewClientWithHeaders(e.config.GoferHost, e.config.Secret, sdk.GoferAPIVersion0)
+	client, err := e.goferClient()
 	if err != nil {
 		log.Error().Err(err).Msg("could not establish Gofer client")
 		return
@@ -124,12 +124,18 @@ func (e *extension) cancelSupersededRuns(sub pipelineSubscription, runID uint64,
 		// Recorded before cancelling, since whatever is following the old run's check could see it finish before
 		// the call to cancel it even returns.
 		if sub.reportChecks {
-			e.recordSuperseded(sub, run.RunID, runID)
+			if err := e.recordSuperseded(sub, run.RunID, runID); err != nil {
+				log.Warn().Err(err).Uint64("superseded_run_id", run.RunID).
+					Msg("could not note on the superseded run's check which run replaced it")
+			}
 		}
 
 		resp, err := client.CancelRun(ctx, sub.namespace, sub.pipeline, run.RunID)
 		if err := decodeGoferResponse(resp, err, nil); err != nil {
-			e.takeSupersededBy(sub, run.RunID)
+			// The run keeps going, so its check shouldn't claim it was replaced if it's cancelled some other way.
+			if sub.reportChecks {
+				_ = e.recordSuperseded(sub, run.RunID, 0)
+			}
 			log.Error().Err(err).Uint64("superseded_run_id", run.RunID).Msg("could not cancel superseded run")
 			continue
 		}
@@ -137,28 +143,4 @@ func (e *extension) cancelSupersededRuns(sub pipelineSubscription, runID uint64,
 		log.Info().Uint64("superseded_run_id", run.RunID).Str("target", key.target).
 			Msg("cancelled run that a newer run replaced")
 	}
-}
-
-// recordSuperseded remembers which run replaced a cancelled one, so its check can say why it was cancelled.
-func (e *extension) recordSuperseded(sub pipelineSubscription, oldRunID, newRunID uint64) {
-	e.supersededMu.Lock()
-	defer e.supersededMu.Unlock()
-
-	if e.superseded == nil {
-		e.superseded = map[string]uint64{}
-	}
-
-	e.superseded[checkExternalID(sub, oldRunID)] = newRunID
-}
-
-// takeSupersededBy returns the run that replaced runID, if one did, and forgets it.
-func (e *extension) takeSupersededBy(sub pipelineSubscription, runID uint64) (uint64, bool) {
-	e.supersededMu.Lock()
-	defer e.supersededMu.Unlock()
-
-	id := checkExternalID(sub, runID)
-	newRunID, exists := e.superseded[id]
-	delete(e.superseded, id)
-
-	return newRunID, exists
 }

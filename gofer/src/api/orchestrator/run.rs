@@ -542,6 +542,12 @@ impl RunShepherd {
         // This run's slot is free now, so a queued run might be able to start.
         self.api_state.orchestrator.notify_dispatcher();
 
+        self.api_state.orchestrator.forget_run_secrets(
+            &self.pipeline.metadata.namespace_id,
+            &self.pipeline.metadata.pipeline_id,
+            self.run.run_id,
+        );
+
         self.api_state
             .event_bus
             .clone()

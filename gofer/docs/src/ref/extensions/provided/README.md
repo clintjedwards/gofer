@@ -26,7 +26,7 @@ their id in your config. They don't need a `manifest` either.
 
 | name                  | description                                                            |
 | --------------------- | ---------------------------------------------------------------------- |
-| [github](./github.md) | Allow your pipelines to run based on branch, tag, or release activity. |
+| [github](./github/index.html) | Run pipelines on pushes, pull requests, and releases, and report them as checks. |
 
 ```toml
 [[extensions.install]]

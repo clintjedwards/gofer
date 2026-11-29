@@ -47,7 +47,11 @@
   - [Gofer's Extensions](./ref/extensions/provided/README.md)
     - [Cron](./ref/extensions/provided/cron.md)
     - [Interval](./ref/extensions/provided/interval.md)
-    - [Github](./ref/extensions/provided/github.md)
+    - [Github](./ref/extensions/provided/github/README.md)
+      - [Setup](./ref/extensions/provided/github/setup.md)
+      - [Subscriptions](./ref/extensions/provided/github/subscriptions.md)
+      - [Checks](./ref/extensions/provided/github/checks.md)
+      - [Variables](./ref/extensions/provided/github/variables.md)
 
 # CLI
 

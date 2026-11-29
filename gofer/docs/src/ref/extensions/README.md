@@ -23,7 +23,7 @@ never downloads anything, and they always match the version of Gofer you're runn
 
 - **Default extensions**, [cron](./provided/cron.md) and [interval](./provided/interval.md), are basic enough that
   everyone gets them. They're installed unless you turn them off.
-- **Optional extensions**, like [github](./provided/github.md), are for things not everyone needs. You install one
+- **Optional extensions**, like [github](./provided/github/index.html), are for things not everyone needs. You install one
   by listing its id in your config.
 
 You can also [write your own](./writing_extensions.md).

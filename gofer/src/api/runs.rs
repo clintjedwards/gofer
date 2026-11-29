@@ -2,7 +2,7 @@ use super::permissioning::{Action, AuthContext, NamespaceResource, Requirement, 
 use crate::{
     api::{
         ApiState, PreflightOptions, Variable, ensure_pipeline_exists, epoch_milli, event_utils,
-        orchestrator::OrchestratorError,
+        orchestrator::{NewRunOptions, OrchestratorError},
         pipeline_configs::{Config, ConfigState},
         tokens::TokenKind,
     },
@@ -561,6 +561,15 @@ pub struct StartRunRequest {
     /// and from Gofer itself, except `GOFER_API_BASE_URL` and `GOFER_TOKEN`, which a run can't set.
     pub variables: HashMap<String, String>,
 
+    /// Environment variables for the run's tasks whose values are never stored or shown. Gofer only keeps them in
+    /// memory until the run ends; the run's variables list each one as `run_secret{{KEY}}` instead of its value. They
+    /// follow the same rules as `variables`, and a key can't be in both.
+    ///
+    /// Because they're only in memory, they don't survive Gofer restarting: any of the run's tasks that hadn't started
+    /// yet fail, and the run has to be started again. Re-running a run doesn't bring them back either.
+    #[serde(default)]
+    pub secret_variables: HashMap<String, String>,
+
     /// Start the run even if today is one of the pipeline's skip dates. It doesn't start runs of a disabled pipeline.
     #[serde(default)]
     pub force: bool,
@@ -726,7 +735,7 @@ pub async fn start_run(
 
     // Run variables can override most of the GOFER_ vars, but they still have to be usable as environment variable
     // names.
-    for key in body.variables.keys() {
+    for key in body.variables.keys().chain(body.secret_variables.keys()) {
         if let Err(e) = gofer_sdk::config::validate_variable_key("variable name", key) {
             return Err(HttpError::for_bad_request(None, e.to_string()));
         }
@@ -741,6 +750,19 @@ pub async fn start_run(
         }
     }
 
+    // Otherwise it's unclear which value the tasks get, and the plain one would show the secret's name next to a
+    // value that may not be what the tasks see.
+    if let Some(key) = body
+        .secret_variables
+        .keys()
+        .find(|key| body.variables.contains_key(*key))
+    {
+        return Err(HttpError::for_bad_request(
+            None,
+            format!("variable '{key}' can't be both a variable and a secret variable"),
+        ));
+    }
+
     let new_run = match api_state
         .orchestrator
         .launch_new_run(
@@ -752,8 +774,11 @@ pub async fn start_run(
                 user: req_metadata.auth.token_user,
                 kind: req_metadata.auth.token_kind,
             },
-            body.variables,
-            body.force,
+            NewRunOptions {
+                variables: body.variables,
+                secret_variables: body.secret_variables,
+                force: body.force,
+            },
         )
         .await
     {

@@ -848,6 +848,7 @@ A run is one or more tasks being executed on behalf of some extension. Run is a 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `force` | boolean | no | Start the run even if today is one of the pipeline's skip dates. It doesn't start runs of a disabled pipeline. |
+| `secret_variables` | map of string to string | no | Environment variables for the run's tasks whose values are never stored or shown. Gofer only keeps them in memory until the run ends; the run's variables list each one as `run_secret{{KEY}}` instead of its value. They follow the same rules as `variables`, and a key can't be in both. Because they're only in memory, they don't survive Gofer restarting: any of the run's tasks that hadn't started yet fail, and the run has to be started again. Re-running a run doesn't bring them back either. |
 | `variables` | map of string to string | yes | Environment variables for the run's tasks. They override variables of the same name from the pipeline config and from Gofer itself, except `GOFER_API_BASE_URL` and `GOFER_TOKEN`, which a run can't set. |
 
 ## StartRunResponse
