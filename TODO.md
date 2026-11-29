@@ -4,6 +4,8 @@ Nothing right now.
 
 # Small things I want to keep track of that I definitely need to do.
 
+* Now that we got rid of run_objects we should change pipeline_objects to instead have storage size caps and reevaluate
+  LRU style.
 * Let extension manifests declare the additional roles an extension needs, instead of operators having to know and
   list them in `additional_roles`. Could also be a way to permission extensions per pipeline or per purpose. Needs a
   design session.

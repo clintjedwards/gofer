@@ -106,7 +106,10 @@ use_tls = false
 
 ## Images
 
-The images that tasks run as.
+The images that tasks run as, and the extension images stored in Gofer, including Gofer's own extensions.
+`retention_versions` only applies to task images; an extension image stays until an admin deletes it with
+`gofer extension image delete`. See
+[where an extension's image comes from](../extensions/index.html#where-an-extensions-image-comes-from).
 
 | name               | type   | default           | description                                                                                                                                                                                                                       |
 | ------------------ | ------ | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

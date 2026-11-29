@@ -43,6 +43,7 @@ Here's everything at a glance:
 
 - [Getting access](./working_with_git_repositories.md#getting-access)
 - [Getting the code](./working_with_git_repositories.md#getting-the-code)
+- [Things that trip people up](./working_with_git_repositories.md#things-that-trip-people-up)
 
 **[Secrets and Access](./secrets_and_access.md)**
 

@@ -1,4 +1,4 @@
-//! Starts, stops, and watches the Docker containers that tasks and extensions run in.
+//! Most of everything Gofer does to interface with Docker is maintained here.
 
 use crate::api::task_executions::{
     Phase, TaskExecution, TimelineEntry, task_execution_container_id,
@@ -350,6 +350,7 @@ impl Containers {
     }
 
     /// Makes sure Docker has an image, calling `archive` for a tar in the format `docker load` takes when it doesn't.
+    ///
     /// Returns the diff ids of the image's layers as Docker has them, which is how the caller can check that Docker's
     /// copy is the image it meant. With `replace`, Docker's copy goes first and the image is always loaded.
     ///

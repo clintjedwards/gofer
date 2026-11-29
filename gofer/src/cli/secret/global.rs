@@ -1,4 +1,5 @@
-use crate::cli::{Cli, rail, rail_table, validate_identifier};
+use crate::api::is_valid_store_key;
+use crate::cli::{Cli, rail, rail_table};
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use colored::Colorize;
@@ -190,8 +191,9 @@ impl Cli {
         force: bool,
         echo: bool,
     ) -> Result<()> {
-        // Check the key first so nobody types out a secret only to have it rejected.
-        validate_identifier(key).context("invalid key name")?;
+        // Check the key first so nobody types out a secret only to have it rejected. This is the same check the API
+        // makes, so the two can't disagree about what a valid key is.
+        is_valid_store_key(key).context("invalid key name")?;
 
         let secret_input = super::resolve_secret(secret, echo)?;
 

@@ -222,9 +222,6 @@ rather than putting it in the image:
   publishes when the image has none.
 - Nothing about a task needs it, so task code doesn't have to know about Gofer.
 
-It's only there when Gofer itself is a static build, which every build from the repository is. A Gofer built for
-glibc logs that tasks won't get it when it starts, since that binary won't start in images like Alpine.
-
 ## Using Secrets and Objects in Variables
 
 A variable's value can pull from Gofer's [secret store](../secret_store/index.html) or

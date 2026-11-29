@@ -51,16 +51,17 @@ Set TypingSpeed 60ms
 Set Theme { "name": "Eastwood", "black": "#424242", "red": "#ff7675", "green": "#badc58", "yellow": "#ffeaa7", "blue": "#74b9ff", "magenta": "#cc99cc", "cyan": "#81ecec", "white": "#d3d0c8", "brightBlack": "#c4c2bb", "brightRed": "#ff7675", "brightGreen": "#badc58", "brightYellow": "#ffeaa7", "brightBlue": "#74b9ff", "brightMagenta": "#cc99cc", "brightCyan": "#81ecec", "brightWhite": "#d3d0c8", "background": "#424242", "foreground": "#d3d0c8", "selection": "#74b9ff", "cursor": "#d3d0c8" }
 
 Hide
-Type "export PATH=$PWD/../../../../target/x86_64-unknown-linux-musl/debug:$PATH BAT_THEME=ansi BAT_STYLE=plain BAT_PAGING=never BAT_TABS=4 && cd ../../../../examplePipelines/go/images && clear"
+Type "export PATH=$PWD/../../../../target/x86_64-unknown-linux-musl/debug:$PATH BAT_THEME=ansi BAT_STYLE=plain BAT_PAGING=never BAT_TABS=4 && cd ../../../../examplePipelines/go/demo && clear"
 Enter
 Sleep 500ms
 Show
 
+# The pipeline is plain Go: build a program into an image, check it two ways at once, publish it with a secret.
 Sleep 1s
 Type "bat main.go"
 Sleep 500ms
 Enter
-Sleep 14s
+Sleep 15s
 
 Type "clear"
 Enter
@@ -69,59 +70,30 @@ Enter
 Type "gofer up ."
 Sleep 500ms
 Enter
+Sleep 6s
+
+Type "clear"
+Enter
+
+# The first run fails, since the secret publish needs hasn't been added yet.
+Type "gofer pipeline run demo"
+Sleep 500ms
+Enter
+Sleep 5s
+
+Type "clear"
+Enter
+
+Type "gofer fetch demo 1"
+Sleep 500ms
+Enter
 Sleep 8s
 
 Type "clear"
 Enter
 
-Type "gofer pipeline run images"
-Sleep 500ms
-Enter
-Sleep 3s
-
-Type "clear"
-Enter
-
-Type "gofer fetch images 1"
-Sleep 500ms
-Enter
-Sleep 7s
-
-Type "clear"
-Enter
-
-Type "gofer task logs images 1 report"
-Sleep 500ms
-Enter
-Sleep 3s
-
-Type "gofer task logs images 1 cleanup"
-Sleep 500ms
-Enter
-Sleep 4s
-
-Type "clear"
-Enter
-
-# Change one file, and only the task that copies it in is built again.
-Type `echo 'print("cleanup: and one more line")' >> cleanup.py`
-Sleep 500ms
-Enter
-Sleep 1s
-
-Type "gofer up ."
-Sleep 500ms
-Enter
-Sleep 4s
-Type "y"
-Sleep 500ms
-Enter
-Sleep 7s
-
-Type "clear"
-Enter
-
-Type "gofer run debug images 1"
+# The timeline, plus why each task that didn't work failed, in one command.
+Type "gofer run debug demo 1"
 Sleep 500ms
 Enter
 Sleep 12s
@@ -129,13 +101,43 @@ Sleep 12s
 Type "clear"
 Enter
 
+# Leaving the value out prompts for it, so it stays out of shell history.
+Type "gofer secret pipeline put demo registry-token"
+Sleep 500ms
+Enter
+Sleep 1500ms
+Type "hunter2-but-longer"
+Sleep 500ms
+Enter
+Sleep 3s
+
+Type "clear"
+Enter
+
+Type "gofer pipeline run demo"
+Sleep 500ms
+Enter
+Sleep 5s
+
+Type "gofer task logs demo 2 publish"
+Sleep 500ms
+Enter
+Sleep 4s
+
+Type "clear"
+Enter
+
+# Run history, how each task is built, and when it starts.
+Type "gofer fetch demo"
+Sleep 500ms
+Enter
+Sleep 9s
+
+Type "clear"
+Enter
+
+# Extensions that come with Gofer, ready to start runs on a schedule.
 Type "gofer extension list"
 Sleep 500ms
 Enter
-Sleep 6s
-
-# Puts the example back the way it was.
-Hide
-Type "git checkout -- cleanup.py"
-Enter
-Sleep 500ms
+Sleep 5s

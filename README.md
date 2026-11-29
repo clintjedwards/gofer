@@ -53,7 +53,7 @@ operations, or any task you can containerize and trigger based on events.
 ## Demo:
 
 <!-- ANCHOR_END: before_demo -->
-https://github.com/user-attachments/assets/98d96053-9b62-44ab-8f89-1b504bd86508
+https://github.com/user-attachments/assets/523df15a-777e-41c4-b216-91818d2519c7
 <!-- ANCHOR: after_demo -->
 
 ## Documentation & Getting Started
