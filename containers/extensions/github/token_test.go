@@ -5,12 +5,24 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/go-github/v58/github"
+	"github.com/google/go-github/v93/github"
 )
+
+// testGithubClient is a Github client that talks to a test server instead of Github. The URL needs its trailing
+// slash, since go-github resolves every request's path against it.
+func testGithubClient(t *testing.T, baseURL string) *github.Client {
+	t.Helper()
+
+	client, err := github.NewClient(github.WithURLs(&baseURL, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return client
+}
 
 func TestInstallationToken(t *testing.T) {
 	var request map[string]any
@@ -26,8 +38,7 @@ func TestInstallationToken(t *testing.T) {
 	}))
 	defer githubServer.Close()
 
-	e := &extension{appClient: github.NewClient(nil)}
-	e.appClient.BaseURL, _ = url.Parse(githubServer.URL + "/")
+	e := &extension{appClient: testGithubClient(t, githubServer.URL+"/")}
 
 	got := e.runSecretVariables(1, 42)
 	if diff := cmp.Diff(map[string]string{tokenVariable: "ghs_example"}, got); diff != "" {

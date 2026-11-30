@@ -21,7 +21,7 @@ import (
 	sdk "github.com/clintjedwards/gofer/sdk/go"
 	extsdk "github.com/clintjedwards/gofer/sdk/go/extensions"
 	"github.com/coder/websocket"
-	"github.com/google/go-github/v58/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/rs/zerolog/log"
 )
 
@@ -135,12 +135,12 @@ func updateCheckRun(client *github.Client, target checkTarget, checkRunID int64,
 	defer cancel()
 
 	path := fmt.Sprintf("repos/%s/%s/check-runs/%d", target.owner, target.repo, checkRunID)
-	req, err := client.NewRequest(http.MethodPatch, path, update)
+	req, err := client.NewRequest(ctx, http.MethodPatch, path, update)
 	if err != nil {
 		return err
 	}
 
-	_, err = client.Do(ctx, req, nil)
+	_, err = client.Do(req, nil)
 	return err
 }
 
@@ -184,7 +184,7 @@ func (e *extension) runURL(sub pipelineSubscription, runID uint64) *string {
 		"pipeline":  {sub.pipeline},
 		"run":       {strconv.FormatUint(runID, 10)},
 	}
-	return github.String(fmt.Sprintf("%s/run.html?%s", e.goferURL, query.Encode()))
+	return new(fmt.Sprintf("%s/run.html?%s", e.goferURL, query.Encode()))
 }
 
 // reportRunToGithubAPI creates a check run on a commit for a Gofer run, then follows the run until it finishes.
@@ -208,11 +208,11 @@ func (e *extension) reportRunToGithubAPI(sub pipelineSubscription, target checkT
 			Name:       sub.extensionLabel,
 			HeadSHA:    target.headSHA,
 			DetailsURL: e.runURL(sub, runID),
-			ExternalID: github.String(checkExternalID(sub, runID)),
-			Status:     github.String(queued.status),
+			ExternalID: new(checkExternalID(sub, runID)),
+			Status:     new(queued.status),
 			Output: &github.CheckRunOutput{
-				Title:   github.String(queued.title),
-				Summary: github.String(queued.summary),
+				Title:   new(queued.title),
+				Summary: new(queued.summary),
 			},
 			Actions: checkActions(queued.status),
 		})
@@ -330,20 +330,20 @@ func (e *extension) followCheck(check trackedCheck) {
 		opts := checkRunUpdate{
 			UpdateCheckRunOptions: github.UpdateCheckRunOptions{
 				Name:   sub.extensionLabel,
-				Status: github.String(update.status),
+				Status: new(update.status),
 				Output: &github.CheckRunOutput{
-					Title:   github.String(update.title),
-					Summary: github.String(update.summary),
+					Title:   new(update.title),
+					Summary: new(update.summary),
 				},
 			},
 			Actions: checkActions(update.status),
 		}
 
 		if final != nil {
-			opts.Conclusion = github.String(update.conclusion)
+			opts.Conclusion = new(update.conclusion)
 			opts.CompletedAt = &github.Timestamp{Time: completedAt}
 			if finalText != "" {
-				opts.Output.Text = github.String(finalText)
+				opts.Output.Text = new(finalText)
 			}
 		}
 
@@ -403,7 +403,7 @@ func (e *extension) handleCheckSuiteEvent(event *github.CheckSuiteEvent) *extsdk
 	// subscription, so a page of 100 covers any reasonable number of them.
 	results, _, err := client.Checks.ListCheckRunsCheckSuite(ctx, event.GetRepo().GetOwner().GetLogin(),
 		event.GetRepo().GetName(), event.GetCheckSuite().GetID(), &github.ListCheckRunsOptions{
-			AppID:       github.Int64(e.appID),
+			AppID:       new(e.appID),
 			ListOptions: github.ListOptions{PerPage: 100},
 		})
 	if err != nil {
@@ -873,11 +873,11 @@ func cleanLogLine(line string) string {
 // fitLines keeps the last lines that fit within maxBytes, since the end of the output is usually where the error is.
 func fitLines(lines []string, maxBytes int) []string {
 	total := 0
-	for i := len(lines) - 1; i >= 0; i-- {
-		total += len(lines[i]) + 1
+	for i, line := range slices.Backward(lines) {
+		total += len(line) + 1
 		if total > maxBytes {
 			if i == len(lines)-1 {
-				return []string{truncateStart(lines[i], maxBytes)}
+				return []string{truncateStart(line, maxBytes)}
 			}
 			return lines[i+1:]
 		}

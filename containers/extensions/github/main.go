@@ -19,7 +19,7 @@ import (
 	"github.com/bradleyfalzon/ghinstallation/v2"
 	sdk "github.com/clintjedwards/gofer/sdk/go"
 	extsdk "github.com/clintjedwards/gofer/sdk/go/extensions"
-	"github.com/google/go-github/v58/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/rs/zerolog/log"
 )
 
@@ -82,7 +82,7 @@ func newExtension() *extension {
 
 	webhookSecret := extsdk.GetConfigFromEnv(configAppWebhookSecret)
 	if webhookSecret == "" {
-		log.Fatal().Err(err).Str("env_var", configAppWebhookSecret).Msg("could not find required env var")
+		log.Fatal().Str("env_var", configAppWebhookSecret).Msg("could not find required env var")
 	}
 
 	appTransport, err := ghinstallation.NewAppsTransport(http.DefaultTransport, int64(app), key)
@@ -110,7 +110,7 @@ func newExtension() *extension {
 		checkPollInterval: time.Duration(pollSeconds) * time.Second,
 		appID:             int64(app),
 		appTransport:      appTransport,
-		appClient:         github.NewClient(&http.Client{Transport: appTransport}),
+		appClient:         newGithubClient(appTransport),
 		clients:           map[int64]*github.Client{},
 		config:            config,
 		subscriptions:     map[string][]pipelineSubscription{},
@@ -158,7 +158,7 @@ func (e *extension) Health(_ context.Context) *extsdk.HttpError {
 // app without the "Contents" permission can't subscribe to push events, so a pipeline subscribed to `push` waits
 // forever with nothing in any log.
 func checkApp(appTransport *ghinstallation.AppsTransport) {
-	client := github.NewClient(&http.Client{Transport: appTransport})
+	client := newGithubClient(appTransport)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -275,6 +275,19 @@ func (e *extension) releaseCommit(event *github.ReleaseEvent) (string, error) {
 	return sha, nil
 }
 
+// newGithubClient makes a Github API client that authenticates with the given transport, like the app's own or one
+// of its installations'.
+func newGithubClient(transport http.RoundTripper) *github.Client {
+	client, err := github.NewClient(github.WithTransport(transport))
+	if err != nil {
+		// NewClient only fails on an option it can't use, and a transport is always usable, so this would mean
+		// go-github changed what it checks.
+		panic(fmt.Sprintf("could not make Github client: %v", err))
+	}
+
+	return client
+}
+
 // installationClient returns a client that acts as the given installation of the app, making one the first time
 // an installation is seen.
 func (e *extension) installationClient(installationID int64) *github.Client {
@@ -286,7 +299,7 @@ func (e *extension) installationClient(installationID int64) *github.Client {
 	}
 
 	transport := ghinstallation.NewFromAppsTransport(e.appTransport, installationID)
-	client := github.NewClient(&http.Client{Transport: transport})
+	client := newGithubClient(transport)
 	e.clients[installationID] = client
 	return client
 }

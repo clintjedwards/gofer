@@ -7,14 +7,13 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/google/go-github/v58/github"
+	"github.com/google/go-github/v93/github"
 )
 
 const testObjectsPath = "/api/extensions/github/objects"
@@ -136,8 +135,7 @@ func TestResumeTrackedChecks(t *testing.T) {
 	}))
 	defer githubServer.Close()
 
-	githubClient := github.NewClient(nil)
-	githubClient.BaseURL, _ = url.Parse(githubServer.URL + "/")
+	githubClient := testGithubClient(t, githubServer.URL+"/")
 
 	e := &extension{
 		checkPollInterval: time.Millisecond,

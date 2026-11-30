@@ -5,14 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"testing"
 
 	extsdk "github.com/clintjedwards/gofer/sdk/go/extensions"
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/go-github/v58/github"
+	"github.com/google/go-github/v93/github"
 )
 
 func subscriptionRequest(id, events string) extsdk.SubscriptionRequest {
@@ -210,8 +209,7 @@ func TestFilterByPaths(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := github.NewClient(nil)
-	client.BaseURL, _ = url.Parse(server.URL + "/")
+	client := testGithubClient(t, server.URL+"/")
 	e.clients = map[int64]*github.Client{1: client}
 
 	pullRequest := &webhookEvent{
@@ -302,11 +300,11 @@ func TestSubscriptionsConcurrently(t *testing.T) {
 			for _, sub := range e.matchSubscriptions(push) {
 				_ = sub.extensionLabel
 			}
-			repo := &github.Repository{FullName: github.String("clintjedwards/gofer")}
+			repo := &github.Repository{FullName: new("clintjedwards/gofer")}
 			check := &github.CheckRun{
 				App:        &github.App{},
-				Name:       github.String(id),
-				ExternalID: github.String("default/simple/1"),
+				Name:       new(id),
+				ExternalID: new("default/simple/1"),
 			}
 			_, _, _ = e.checkSubscription(repo, check)
 			_ = e.Debug(context.Background())

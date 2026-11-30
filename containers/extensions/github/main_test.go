@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/go-github/v58/github"
+	"github.com/google/go-github/v93/github"
 )
 
 func TestMissingAppSetup(t *testing.T) {
@@ -17,9 +17,9 @@ func TestMissingAppSetup(t *testing.T) {
 			name: "Everything set up",
 			app: &github.App{
 				Permissions: &github.InstallationPermissions{
-					Checks:       github.String("write"),
-					Contents:     github.String("read"),
-					PullRequests: github.String("write"),
+					Checks:       new("write"),
+					Contents:     new("read"),
+					PullRequests: new("write"),
 				},
 				Events: []string{"push", "pull_request", "release", "issues"},
 			},
@@ -29,7 +29,7 @@ func TestMissingAppSetup(t *testing.T) {
 			name: "Missing permissions and events",
 			app: &github.App{
 				Permissions: &github.InstallationPermissions{
-					Checks: github.String("read"),
+					Checks: new("read"),
 				},
 				Events: []string{"push"},
 			},
@@ -62,9 +62,9 @@ func TestFromSameRepository(t *testing.T) {
 		}}
 	}
 
-	repo := &github.Repository{ID: github.Int64(1), FullName: github.String("clintjedwards/gofer")}
-	fork := &github.Repository{ID: github.Int64(2), FullName: github.String("someone/gofer")}
-	renamed := &github.Repository{ID: github.Int64(1), FullName: github.String("clintjedwards/old-gofer")}
+	repo := &github.Repository{ID: new(int64(1)), FullName: new("clintjedwards/gofer")}
+	fork := &github.Repository{ID: new(int64(2)), FullName: new("someone/gofer")}
+	renamed := &github.Repository{ID: new(int64(1)), FullName: new("clintjedwards/old-gofer")}
 
 	tests := []struct {
 		name  string
@@ -89,8 +89,8 @@ func TestFromSameRepository(t *testing.T) {
 
 func TestCommonVariables(t *testing.T) {
 	repo := &github.Repository{
-		FullName: github.String("clintjedwards/gofer"),
-		CloneURL: github.String("https://github.com/clintjedwards/gofer.git"),
+		FullName: new("clintjedwards/gofer"),
+		CloneURL: new("https://github.com/clintjedwards/gofer.git"),
 	}
 
 	tests := []struct {
@@ -104,7 +104,7 @@ func TestCommonVariables(t *testing.T) {
 			name: "Pull request",
 			event: func() *webhookEvent {
 				return pullRequestEvent(&github.PullRequestEvent{Repo: repo, PullRequest: &github.PullRequest{
-					Head: &github.PullRequestBranch{Ref: github.String("my-feature"), SHA: github.String("abc123")},
+					Head: &github.PullRequestBranch{Ref: new("my-feature"), SHA: new("abc123")},
 				}})
 			},
 			sha: "abc123", ref: "refs/heads/my-feature", branch: "my-feature",
@@ -114,8 +114,8 @@ func TestCommonVariables(t *testing.T) {
 			event: func() *webhookEvent {
 				return pushEvent(&github.PushEvent{
 					Repo:       &github.PushEventRepository{FullName: repo.FullName, CloneURL: repo.CloneURL},
-					Ref:        github.String("refs/tags/v1.0.0"),
-					HeadCommit: &github.HeadCommit{ID: github.String("def456")},
+					Ref:        new("refs/tags/v1.0.0"),
+					HeadCommit: &github.HeadCommit{ID: new("def456")},
 				})
 			},
 			sha: "def456", ref: "refs/tags/v1.0.0", branch: "",
@@ -127,7 +127,7 @@ func TestCommonVariables(t *testing.T) {
 			event: func() *webhookEvent {
 				return pushEvent(&github.PushEvent{
 					Repo: &github.PushEventRepository{FullName: repo.FullName, CloneURL: repo.CloneURL},
-					Ref:  github.String("refs/heads/gone"),
+					Ref:  new("refs/heads/gone"),
 				})
 			},
 			sha: "", ref: "refs/heads/gone", branch: "gone",
@@ -137,7 +137,7 @@ func TestCommonVariables(t *testing.T) {
 			name: "Release",
 			event: func() *webhookEvent {
 				return releaseEvent(&github.ReleaseEvent{Repo: repo, Release: &github.RepositoryRelease{
-					TagName: github.String("v1.0.0"),
+					TagName: "v1.0.0",
 				}})
 			},
 			sha: "", ref: "refs/tags/v1.0.0", branch: "",

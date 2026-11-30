@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/go-github/v58/github"
+	"github.com/google/go-github/v93/github"
 )
 
 // webhookEvent is a push, pull request, or release from Github, boiled down to what subscriptions are matched on and

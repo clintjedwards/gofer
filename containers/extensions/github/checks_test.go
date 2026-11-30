@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -15,7 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/go-github/v58/github"
+	"github.com/google/go-github/v93/github"
 )
 
 var testSub = pipelineSubscription{namespace: "default", pipeline: "simple", extensionLabel: "ci"}
@@ -246,8 +245,7 @@ func TestReportRunToGithubAPI(t *testing.T) {
 	}))
 	defer githubServer.Close()
 
-	githubClient := github.NewClient(nil)
-	githubClient.BaseURL, _ = url.Parse(githubServer.URL + "/")
+	githubClient := testGithubClient(t, githubServer.URL+"/")
 
 	e := &extension{
 		checkPollInterval: time.Millisecond,
@@ -326,13 +324,13 @@ func TestCheckSubscription(t *testing.T) {
 		subscriptions: map[string][]pipelineSubscription{"clintjedwards/gofer": {testSub}},
 	}
 
-	repo := &github.Repository{FullName: github.String("clintjedwards/gofer")}
-	otherRepo := &github.Repository{FullName: github.String("someone/else")}
+	repo := &github.Repository{FullName: new("clintjedwards/gofer")}
+	otherRepo := &github.Repository{FullName: new("someone/else")}
 	check := func(appID int64, name, externalID string) *github.CheckRun {
 		return &github.CheckRun{
-			App:        &github.App{ID: github.Int64(appID)},
-			Name:       github.String(name),
-			ExternalID: github.String(externalID),
+			App:        &github.App{ID: new(appID)},
+			Name:       new(name),
+			ExternalID: new(externalID),
 		}
 	}
 
@@ -398,11 +396,11 @@ func TestRunVariablesAndCancel(t *testing.T) {
 		t.Errorf("mismatch (-want +got):\n%s", diff)
 	}
 
-	repo := &github.Repository{FullName: github.String("clintjedwards/gofer")}
+	repo := &github.Repository{FullName: new("clintjedwards/gofer")}
 	checkRun := &github.CheckRun{
-		App:        &github.App{ID: github.Int64(42)},
-		Name:       github.String("ci"),
-		ExternalID: github.String("default/simple/7"),
+		App:        &github.App{ID: new(int64(42))},
+		Name:       new("ci"),
+		ExternalID: new("default/simple/7"),
 	}
 
 	if err := e.cancelCheck(repo, checkRun, "clintjedwards"); err != nil {

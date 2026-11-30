@@ -280,8 +280,9 @@ The high level flow is:
 
 Whoever starts a run can hand its tasks a value that's never stored or shown, like a short-lived token. They reach
 every task in the run as environment variables, like any other run variable, but Gofer only keeps their values in
-memory, and only until the run ends. Everywhere the run's variables are shown, like `gofer run get`, the API, and
-the web UI, a secret one shows as `run_secret{{KEY}}` instead of its value. That's also all a task execution saves.
+memory, and only until the run ends. Wherever the run's variables are shown, like `gofer run get` and the API, a
+secret one shows as `run_secret{{KEY}}` instead of its value, and the web UI marks it as secret. That's also all a
+task execution saves.
 
 ```bash
 gofer run start my-pipeline --secret-variable API_KEY   # Prompts for the value, keeping it out of shell history.

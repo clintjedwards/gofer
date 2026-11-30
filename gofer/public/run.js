@@ -389,6 +389,17 @@ function variableValue(value) {
     </details>`;
 }
 
+// A secret run variable's value is never stored, so all the run has is a reference like run_secret{{API_KEY}}. Showing
+// that as is reads like the value, so it's shown as a secret instead.
+function isSecretReference(value) {
+  return /^run_secret\{\{.*\}\}$/i.test(String(value ?? "").trim());
+}
+
+function secretValue() {
+  return `<span class="rounded-full bg-amber-100 dark:bg-amber-900/40 px-2 py-0.5 font-sans text-[11px] font-medium text-amber-800 dark:text-amber-300">secret</span>
+      <span class="ml-1 font-sans text-gray-500 dark:text-gray-400">Passed in when the run started; Gofer never stores its value.</span>`;
+}
+
 function renderVariables(variables) {
   if (!variables || variables.length === 0) {
     return `<p class="text-sm text-gray-500 dark:text-gray-400">None</p>`;
@@ -398,7 +409,7 @@ function renderVariables(variables) {
     .map(
       (variable) => `<tr>
         <td class="py-1.5 pr-4 font-mono text-xs align-top">${escapeHtml(variable.key)}</td>
-        <td class="py-1.5 pr-4 font-mono text-xs break-all">${variableValue(variable.value)}</td>
+        <td class="py-1.5 pr-4 font-mono text-xs break-all">${isSecretReference(variable.value) ? secretValue() : variableValue(variable.value)}</td>
         <td class="py-1.5 text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap align-top">${escapeHtml(variable.source)}</td>
       </tr>`
     )

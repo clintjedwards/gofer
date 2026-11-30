@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/go-github/v58/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/rs/zerolog/log"
 )
 
@@ -30,7 +30,7 @@ func (e *extension) installationToken(installationID, repositoryID int64) (strin
 
 	token, _, err := e.appClient.Apps.CreateInstallationToken(ctx, installationID, &github.InstallationTokenOptions{
 		RepositoryIDs: []int64{repositoryID},
-		Permissions:   &github.InstallationPermissions{Contents: github.String("read")},
+		Permissions:   &github.InstallationPermissions{Contents: new("read")},
 	})
 	if err != nil {
 		return "", err

@@ -8,7 +8,7 @@ require (
 	github.com/clintjedwards/gofer/sdk/go v0.0.0-20261129234844-94e25229fccb
 	github.com/coder/websocket v1.8.15
 	github.com/google/go-cmp v0.7.0
-	github.com/google/go-github/v58 v58.0.0
+	github.com/google/go-github/v93 v93.0.0
 	github.com/rs/zerolog v1.35.1
 )
 
