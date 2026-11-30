@@ -581,7 +581,7 @@ func fetchRun(client *sdk.Client, sub pipelineSubscription, runID uint64) (gofer
 	executions := struct {
 		TaskExecutions []goferTaskExecution `json:"task_executions"`
 	}{}
-	resp, err = client.ListTaskExecutions(ctx, sub.namespace, sub.pipeline, runID, nil)
+	resp, err = client.ListTaskExecutions(ctx, sub.namespace, sub.pipeline, runID)
 	if err := decodeGoferResponse(resp, err, &executions); err != nil {
 		return goferRun{}, nil, fmt.Errorf("could not list the run's tasks: %w", err)
 	}

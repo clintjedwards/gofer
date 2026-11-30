@@ -3,8 +3,9 @@ module github.com/clintjedwards/gofer/containers/extensions/github
 go 1.26.0
 
 require (
+	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/bradleyfalzon/ghinstallation/v2 v2.19.0
-	github.com/clintjedwards/gofer/sdk/go v0.0.0-20261021033920-6341ddc0e25f
+	github.com/clintjedwards/gofer/sdk/go v0.0.0-20261129234844-94e25229fccb
 	github.com/coder/websocket v1.8.15
 	github.com/google/go-cmp v0.7.0
 	github.com/google/go-github/v58 v58.0.0
@@ -13,7 +14,6 @@ require (
 
 require (
 	github.com/apapsch/go-jsonmerge/v2 v2.0.0 // indirect
-	github.com/bmatcuk/doublestar/v4 v4.10.7 // indirect
 	github.com/go-chi/chi/v5 v5.5.0 // indirect
 	github.com/golang-jwt/jwt/v4 v4.5.2 // indirect
 	github.com/google/go-github/v88 v88.0.0 // indirect

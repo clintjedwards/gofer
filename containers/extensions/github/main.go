@@ -572,17 +572,10 @@ func (e *extension) startRun(sub pipelineSubscription, variables, secretVariable
 		} `json:"run"`
 	}{}
 
-	// The request is written out here instead of using the SDK's StartRunRequest, since the SDK version this
-	// extension builds against is older than secret variables.
-	body, err := json.Marshal(struct {
-		Variables       map[string]string `json:"variables"`
-		SecretVariables map[string]string `json:"secret_variables"`
-	}{Variables: variables, SecretVariables: secretVariables})
-	if err != nil {
-		return 0, err
-	}
-
-	resp, err := client.StartRunWithBody(ctx, sub.namespace, sub.pipeline, "application/json", bytes.NewReader(body))
+	resp, err := client.StartRun(ctx, sub.namespace, sub.pipeline, sdk.StartRunRequest{
+		Variables:       variables,
+		SecretVariables: &secretVariables,
+	})
 	if err := decodeGoferResponse(resp, err, &started); err != nil {
 		return 0, err
 	}
