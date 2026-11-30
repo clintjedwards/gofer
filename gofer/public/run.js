@@ -69,10 +69,6 @@ function render(run, tasks, tasksStatus) {
   setHtml("run-summary", renderSummary(run, tasks));
   setHtml("run-cli-tips", renderRunCliTips(run, tasks));
 
-  const variablesSection = document.getElementById("run-variables-section");
-  variablesSection.classList.toggle("hidden", run.variables.length === 0);
-  setHtml("run-variables", renderVariables(run.variables));
-
   const notice = document.getElementById("tasks-notice");
   const sections = document.getElementById("task-sections");
 
@@ -99,7 +95,7 @@ function render(run, tasks, tasksStatus) {
   const problems = renderProblems(ordered);
   document.getElementById("problems-section").classList.toggle("hidden", problems === "");
   setHtml("task-problems", problems);
-  setHtml("task-table", renderTaskTable(ordered));
+  setHtml("task-table", renderTaskTable(ordered, run.variables));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -407,7 +403,10 @@ function renderVariables(variables) {
 
   // Keys like GOFER_EXTENSION_GITHUB_HEAD_COMMIT_COMMITTER_USERNAME don't wrap on their own, so without a place to break
   // they take the width the value needs and squeeze it to a few characters a line.
-  const rows = variables
+  // Gofer sorts a task's variables when it starts, but runs from before that, run variables, and a task's config
+  // come in whatever order they were stored.
+  const rows = [...variables]
+    .sort((a, b) => a.key.localeCompare(b.key))
     .map(
       (variable) => `<tr>
         <td class="py-1.5 pr-4 font-mono text-xs align-top">${escapeHtml(variable.key).replaceAll("_", "_<wbr>")}</td>
@@ -884,14 +883,15 @@ function renderTimeSpent(task) {
   return labeled("Time spent", `<div class="max-w-xs">${rows}</div>`);
 }
 
-function renderTaskDetails(task) {
+function renderTaskDetails(task, runVariables) {
   const yesNo = (value) => (value ? "Yes" : "No");
   const logs = task.logs_removed ? "Removed" : task.logs_expired ? "Expired" : "Available";
 
   // Once a task starts, its execution carries the variables that were actually injected. Before then the best we
-  // can show is what the pipeline config asks for.
+  // can show is the pipeline config's, with the run's on top the way Gofer will combine them. A run whose tasks
+  // never start, like one cancelled in the queue, has nowhere else to show its variables.
   const started = task.variables && task.variables.length > 0;
-  const variables = started ? task.variables : task.task.variables;
+  const variables = started ? task.variables : configuredVariables(task.task.variables, runVariables);
 
   return `<div class="grid gap-6 md:grid-cols-2">
       <dl class="space-y-2 text-sm">
@@ -917,7 +917,16 @@ function renderTaskDetails(task) {
     </div>`;
 }
 
-function renderTaskTable(tasks) {
+// Run variables win over the pipeline config's, matching what Gofer injects when the task starts.
+function configuredVariables(taskVariables, runVariables) {
+  const byKey = new Map();
+  for (const variable of [...(taskVariables ?? []), ...(runVariables ?? [])]) {
+    byKey.set(variable.key.toUpperCase(), variable);
+  }
+  return [...byKey.values()];
+}
+
+function renderTaskTable(tasks, runVariables) {
   return tasks
     .map((task) => {
       const expanded = expandedTasks.has(task.task_id);
@@ -934,7 +943,7 @@ function renderTaskTable(tasks) {
           <td class="px-4 py-2.5 text-xs">${startsAfter(task.task.depends_on)}</td>
         </tr>
         <tr class="${expanded ? "" : "hidden"} bg-gray-50/60 dark:bg-neutral-900/30">
-          <td colspan="6" class="px-6 py-4">${renderTaskDetails(task)}</td>
+          <td colspan="6" class="px-6 py-4">${renderTaskDetails(task, runVariables)}</td>
         </tr>`;
     })
     .join("");

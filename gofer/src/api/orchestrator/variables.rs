@@ -56,7 +56,10 @@ pub fn combine_variables(run: &runs::Run, task: &tasks::Task, api_base_url: &str
         })
         .collect();
 
-    task_execution_vars.into_values().collect()
+    // A HashMap gives them back in a different order every time; sorted, they read the same wherever they're shown.
+    let mut sorted: Vec<(String, Variable)> = task_execution_vars.into_iter().collect();
+    sorted.sort_by(|(a, _), (b, _)| a.cmp(b));
+    sorted.into_iter().map(|(_, variable)| variable).collect()
 }
 
 /// The URL tasks and extensions use to reach Gofer. They run on the same container network, so they use the
