@@ -405,11 +405,13 @@ function renderVariables(variables) {
     return `<p class="text-sm text-gray-500 dark:text-gray-400">None</p>`;
   }
 
+  // Keys like GOFER_EXTENSION_GITHUB_HEAD_COMMIT_COMMITTER_USERNAME don't wrap on their own, so without a place to break
+  // they take the width the value needs and squeeze it to a few characters a line.
   const rows = variables
     .map(
       (variable) => `<tr>
-        <td class="py-1.5 pr-4 font-mono text-xs align-top">${escapeHtml(variable.key)}</td>
-        <td class="py-1.5 pr-4 font-mono text-xs break-all">${isSecretReference(variable.value) ? secretValue() : variableValue(variable.value)}</td>
+        <td class="py-1.5 pr-4 font-mono text-xs align-top">${escapeHtml(variable.key).replaceAll("_", "_<wbr>")}</td>
+        <td class="py-1.5 pr-4 font-mono text-xs break-all align-top">${isSecretReference(variable.value) ? secretValue() : variableValue(variable.value)}</td>
         <td class="py-1.5 text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap align-top">${escapeHtml(variable.source)}</td>
       </tr>`
     )
@@ -847,7 +849,7 @@ function taskCliTips(task) {
     commands.push(commandBlock(`gofer task attach ${task.pipeline_id} ${task.run_id} ${task.task_id}${namespaceFlag()}`));
   }
 
-  return `<div class="md:col-span-2 space-y-2">
+  return `<div class="space-y-2">
       <h3 class="text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">From the CLI</h3>
       ${commands.join("")}
     </div>`;
@@ -907,11 +909,11 @@ function renderTaskDetails(task) {
         ${labeled("API token", yesNo(task.task.inject_api_token))}
         ${labeled("Timeout", task.task.timeout_seconds ? `${task.task.timeout_seconds}s` : "Server max")}
       </dl>
-      <div>
+      ${taskCliTips(task)}
+      <div class="md:col-span-2">
         <h3 class="mb-2 text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">${started ? "Injected variables" : "Configured variables"}</h3>
         ${renderVariables(variables)}
       </div>
-      ${taskCliTips(task)}
     </div>`;
 }
 
