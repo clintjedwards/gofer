@@ -119,11 +119,13 @@ bump-version: check-semver-included
 prep-release: check-semver-included
 > $(MAKE) bump-version
 > $(MAKE) build-release
-> echo -e "$(COLOR_GREEN)Release $(SEMVER) prepped; review the diff, then commit and tag v$(SEMVER)$(COLOR_END)"
+> echo -e "$(COLOR_GREEN)Release $(SEMVER) prepped; review the diff, then commit and push it$(COLOR_END)"
 .PHONY: prep-release
 
 ## build-release: build Gofer for release.
-build-release: generate-openapi generate-manifests build-docs extension-images
+# remove-release-bin comes first so a build that fails partway, like on a broken docs link, doesn't leave an older
+# binary at RELEASE_BIN for 'release -a' to attach.
+build-release: remove-release-bin generate-openapi generate-manifests build-docs extension-images
 > cd gofer
 > cargo build --release --target=x86_64-unknown-linux-musl
 > cd ..
@@ -132,6 +134,10 @@ build-release: generate-openapi generate-manifests build-docs extension-images
 DEPLOY_HOST = gofer.clintjedwards.home
 DEPLOY_BIN_PATH = /usr/bin/gofer
 RELEASE_BIN = ./target/x86_64-unknown-linux-musl/release/gofer_amd64_linux_musl
+
+remove-release-bin:
+> rm -f $(RELEASE_BIN)
+.PHONY: remove-release-bin
 
 ## deploy: build release and replace the running Gofer binary on DEPLOY_HOST
 deploy: build-release

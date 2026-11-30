@@ -41,7 +41,8 @@ Here's everything at a glance:
 
 **[Working with Git Repositories](./working_with_git_repositories.md)**
 
-- [Getting access](./working_with_git_repositories.md#getting-access)
+- [With the Github extension](./working_with_git_repositories.md#with-the-github-extension)
+- [Without the Github extension](./working_with_git_repositories.md#without-the-github-extension)
 - [Getting the code](./working_with_git_repositories.md#getting-the-code)
 - [Things that trip people up](./working_with_git_repositories.md#things-that-trip-people-up)
 
