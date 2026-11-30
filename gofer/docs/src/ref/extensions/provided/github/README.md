@@ -37,11 +37,11 @@ to cancel or re-run it.
        -s "branches=main"
    ```
 
-3. Check out the commit the run is for in your tasks, using the [variables](variables.md) the extension passes in:
+3. Check out the commit the run is for with the SDK's checkout task, which uses the [variables](variables.md) the
+   extension passes in. The tasks that depend on it find the code in `/gofer/run/repo`:
 
-   ```bash
-   git fetch --depth 1 "$GOFER_EXTENSION_GITHUB_CLONE_URL" "$GOFER_EXTENSION_GITHUB_SHA"
-   git checkout FETCH_HEAD
+   ```go
+   pipeline.Task(sdk.CheckoutTask("checkout", "https://github.com/clintjedwards/experimental.git"))
    ```
 
 ## In this section

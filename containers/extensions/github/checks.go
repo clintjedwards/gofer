@@ -669,7 +669,8 @@ func listTaskIDs(ids []string) string {
 func checkSummary(sub pipelineSubscription, runID uint64, run goferRun, tasks []goferTaskExecution) string {
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "Run #%d of pipeline `%s` in namespace `%s`, started by subscription `%s`.\n\n",
+	// Github links a bare #7 to issue or pull request 7, but leaves code alone.
+	fmt.Fprintf(&b, "Run `#%d` of pipeline `%s` in namespace `%s`, started by subscription `%s`.\n\n",
 		runID, sub.pipeline, sub.namespace, sub.extensionLabel)
 
 	if len(tasks) > 0 {

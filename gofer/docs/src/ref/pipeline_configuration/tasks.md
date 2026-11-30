@@ -12,6 +12,9 @@ pipeline.Task(sdk.NewTask("simple-task", "ubuntu:latest").
     Command("echo", "Hello from Gofer!"))
 ```
 
+For fetching your code, `sdk.CheckoutTask` (`Task::checkout` in Rust) makes a ready-made task that checks out the
+commit a run is for; see [working with Git repositories](../../guide/patterns/working_with_git_repositories.md).
+
 ## The Task's Image
 
 `gofer up` builds every task's image on your machine and uploads it to Gofer along with the pipeline config. A version

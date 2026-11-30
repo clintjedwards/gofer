@@ -210,3 +210,15 @@ func TestInjectAPITokens(t *testing.T) {
 		t.Fatal("pipeline is not in correct state")
 	}
 }
+
+func TestCheckoutTaskIsValidAndItsCommitCanBeChanged(t *testing.T) {
+	checkout := CheckoutTask("checkout", "https://github.com/my-org/my-repo.git").
+		Variables(map[string]string{"COMMIT": "develop"})
+	if got := checkout.Task.Variables["COMMIT"]; got != "develop" {
+		t.Errorf("expected COMMIT to be develop; found %q", got)
+	}
+
+	if err := NewPipeline("pipeline", "").Task(checkout).Validate(); err != nil {
+		t.Fatal(err)
+	}
+}

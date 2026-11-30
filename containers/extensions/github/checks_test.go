@@ -101,7 +101,7 @@ func TestCheckSummary(t *testing.T) {
 	}
 
 	got := checkSummary(testSub, 7, goferRun{State: "complete", Status: "failed"}, tasks)
-	want := "Run #7 of pipeline `simple` in namespace `default`, started by subscription `ci`.\n\n" +
+	want := "Run `#7` of pipeline `simple` in namespace `default`, started by subscription `ci`.\n\n" +
 		"| Task | Status | Time |\n| --- | --- | --- |\n" +
 		"| `build` | ✅ Passed | 1m 2s |\n" +
 		"| `lint` | ❌ Failed (exit code 2) | 1s |\n" +

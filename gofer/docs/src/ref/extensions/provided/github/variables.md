@@ -9,26 +9,12 @@ Pushes that delete a branch or tag don't start runs, since there's nothing to bu
 ## Variables for every event
 
 These are set the same way whichever event started the run, so a pipeline that runs on more than one event can check
-out its code without caring which one it was:
-
-```bash
-git fetch --depth 1 "$GOFER_EXTENSION_GITHUB_CLONE_URL" "$GOFER_EXTENSION_GITHUB_SHA"
-git checkout FETCH_HEAD
-```
+out its code without caring which one it was. The SDK's checkout task uses them, so most pipelines never read them
+directly; see [working with Git repositories](../../../../guide/patterns/working_with_git_repositories.md).
 
 Private repositories need credentials to clone. Every run gets `GOFER_EXTENSION_GITHUB_TOKEN`, a token that can
-read that one repository and nothing else, so cloning one takes no setup. Hand it to git through a credential helper
-rather than the URL, so it never gets saved in the checkout's config:
-
-```bash
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper
-export GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo "password=$GOFER_EXTENSION_GITHUB_TOKEN"; }; f'
-git fetch --depth 1 "$GOFER_EXTENSION_GITHUB_CLONE_URL" "$GOFER_EXTENSION_GITHUB_SHA"
-git checkout FETCH_HEAD
-```
-
-[Working with Git repositories](../../../../guide/patterns/working_with_git_repositories.md) goes further, like sharing
-one checkout between a run's tasks.
+read that one repository and nothing else, so cloning one takes no setup. The checkout task hands it to git through
+a credential helper rather than the URL, so it never gets saved in the checkout's config.
 
 The token is a [secret run variable](../../../pipeline_configuration/tasks.html#secret-run-variables), so Gofer
 never stores it, and the run shows `run_secret{{GOFER_EXTENSION_GITHUB_TOKEN}}` in its place. Github makes it when
@@ -39,17 +25,8 @@ it.
 
 For pipelines that can start late, a
 [deploy key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys)
-doesn't expire: add the public half to the repository as a read-only deploy key, store the private half as a
-pipeline secret, and give the task a variable that
-[pulls from that secret](../../../pipeline_configuration/tasks.html#using-secrets-and-objects-in-variables), like
-`DEPLOY_KEY = pipeline_secret{{github-deploy-key}}`. Then clone over SSH:
-
-```bash
-printf '%s\n' "$DEPLOY_KEY" > /tmp/deploy_key && chmod 600 /tmp/deploy_key
-export GIT_SSH_COMMAND="ssh -i /tmp/deploy_key -o StrictHostKeyChecking=accept-new"
-git fetch --depth 1 "git@github.com:$GOFER_EXTENSION_GITHUB_REPOSITORY.git" "$GOFER_EXTENSION_GITHUB_SHA"
-git checkout FETCH_HEAD
-```
+doesn't expire. The checkout task takes one, along with the host keys that let it check it's talking to Github; see
+[without the Github extension](../../../../guide/patterns/working_with_git_repositories.md#without-the-github-extension).
 
 | Variable                            | Description                                                                          |
 | ----------------------------------- | ------------------------------------------------------------------------------------ |

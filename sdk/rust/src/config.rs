@@ -495,6 +495,48 @@ fn validate_build(task_id: &str, build: &Build, problems: &mut Vec<ConfigError>)
 /// rather than pasted into this string so it never needs quoting.
 const SCRIPT_LAUNCHER: &str = r#"exec "$(command -v bash || echo sh)" -c "$1""#;
 
+/// Where [`Task::checkout`] puts the code. It's in the folder every task in a run shares, so tasks that depend on the
+/// checkout task can read it from here.
+pub const CHECKOUT_PATH: &str = "/gofer/run/repo";
+
+/// The Go SDK carries the same script, and `checkout_scripts_match` checks it's still word for word, so change both.
+const CHECKOUT_SCRIPT: &str = r##"set -eu
+
+# The Github extension names the commit for the runs it starts. Other runs build COMMIT, which is main unless the run
+# passes its own with -v COMMIT=<branch, tag or commit>.
+COMMIT="${GOFER_EXTENSION_GITHUB_SHA:-$COMMIT}"
+
+# The token goes through a credential helper rather than the URL. A token in the URL gets saved in .git/config, where
+# every later task that reads the checkout could see it.
+TOKEN="${GOFER_EXTENSION_GITHUB_TOKEN:-${GIT_TOKEN:-}}"
+if [ -n "$TOKEN" ]; then
+    export GIT_TOKEN="$TOKEN"
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper
+    export GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo "password=$GIT_TOKEN"; }; f'
+fi
+
+if [ -n "${DEPLOY_KEY:-}" ]; then
+    # Turning off host key checking instead would let anyone who can intercept the connection hand over any code.
+    if [ -z "${KNOWN_HOSTS:-}" ]; then
+        echo "DEPLOY_KEY is set without KNOWN_HOSTS; give the task the git host's SSH keys too" >&2
+        exit 1
+    fi
+
+    mkdir -p ~/.ssh
+    umask 077
+    # Gofer trims trailing newlines from secrets, and ssh won't read a key that doesn't end in one.
+    printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key
+    printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+    export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/deploy_key -o IdentitiesOnly=yes"
+fi
+
+echo "fetching $COMMIT from $REPO_URL into /gofer/run/repo"
+git init -q /gofer/run/repo
+cd /gofer/run/repo
+git fetch -q --depth 1 "$REPO_URL" "$COMMIT"
+git checkout -q FETCH_HEAD
+echo "checked out $(git rev-parse HEAD)""##;
+
 pub fn pipeline_secret(key: &str) -> String {
     format!("pipeline_secret{{{{{key}}}}}")
 }
@@ -599,6 +641,46 @@ impl Task {
                 context: context.to_string(),
             },
         )
+    }
+
+    /// A task that fetches one commit of a git repository into [`CHECKOUT_PATH`], so the tasks that depend on it can
+    /// build and test it from there. Only the checkout task needs git or the repository's credentials.
+    ///
+    /// Runs the Github extension starts get the commit that started them, and the extension's token to read the
+    /// repository with. Any other run gets `main`, or whatever it passes with `-v COMMIT=<branch, tag or commit>`.
+    ///
+    /// For a private repository without the extension, give the task a token as `GIT_TOKEN`, or a read-only deploy
+    /// key as `DEPLOY_KEY` with the git host's SSH keys as `KNOWN_HOSTS` and an SSH `repo_url` like
+    /// `git@github.com:org/repo.git`. It's a normal task, so the other methods, like [`Task::depends_on`] and
+    /// [`Task::timeout`], work on it too.
+    ///
+    /// # Example
+    /// ```
+    /// # use gofer_sdk::config::{Pipeline, RequiredParentStatus, Task, CHECKOUT_PATH};
+    /// # use gofer_sdk::config::{pipeline_object, pipeline_secret};
+    /// let mut pipeline = Pipeline::new("my-pipeline", "My Pipeline");
+    ///
+    /// pipeline.task(Task::checkout("checkout", "https://github.com/my-org/my-repo.git"));
+    /// pipeline.task(
+    ///     Task::new("test", "rust:1")
+    ///         .depends_on("checkout", RequiredParentStatus::Success)
+    ///         .script(format!("cd {CHECKOUT_PATH} && cargo test")),
+    /// );
+    ///
+    /// // A private repository without the Github extension, with a deploy key.
+    /// let checkout = Task::checkout("checkout", "git@github.com:my-org/my-repo.git").variables([
+    ///     ("DEPLOY_KEY", pipeline_secret("deploy_key")),
+    ///     ("KNOWN_HOSTS", pipeline_object("known_hosts")),
+    /// ]);
+    /// ```
+    pub fn checkout(id: &str, repo_url: &str) -> Self {
+        Self::new(id, "alpine:3.22")
+            .description(&format!(
+                "Fetches the commit being built into {CHECKOUT_PATH}"
+            ))
+            .run("apk add --no-cache git openssh-client")
+            .variables([("REPO_URL", repo_url), ("COMMIT", "main")])
+            .script(CHECKOUT_SCRIPT)
     }
 
     fn with_build(id: &str, build: Build) -> Self {
@@ -1070,5 +1152,32 @@ mod tests {
 
         // Bad id, negative parallelism, bad task id, empty image, unknown status, bad variable, missing dependency.
         assert_eq!(problems.len(), 7, "{problems:#?}");
+    }
+
+    #[test]
+    fn checkout_scripts_match() {
+        // Both SDKs make the same checkout task, so a fix to one script has to reach the other.
+        let go = include_str!("../../go/config/checkout.go");
+        assert!(
+            go.contains(&format!("const checkoutScript = `{CHECKOUT_SCRIPT}`")),
+            "the checkout script in sdk/go/config/checkout.go differs from CHECKOUT_SCRIPT"
+        );
+        assert!(go.contains(&format!("const CheckoutPath = \"{CHECKOUT_PATH}\"")));
+        assert!(CHECKOUT_SCRIPT.contains(&format!("git init -q {CHECKOUT_PATH}\n")));
+    }
+
+    #[test]
+    fn checkout_task_is_valid_and_its_commit_can_be_changed() {
+        let checkout = Task::checkout("checkout", "https://github.com/my-org/my-repo.git")
+            .variables([("COMMIT", "develop")]);
+        assert_eq!(checkout.variables["COMMIT"], "develop");
+        assert_eq!(
+            checkout.variables["REPO_URL"],
+            "https://github.com/my-org/my-repo.git"
+        );
+
+        let mut pipeline = Pipeline::new("pipeline", "");
+        pipeline.task(checkout);
+        assert!(pipeline.validate().is_ok());
     }
 }
