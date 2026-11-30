@@ -16,6 +16,10 @@ ready for the next steps.
     <input name="app_name" required placeholder="Gofer (example.com)">
   </label>
   <small>Github app names are unique across all of Github, so add something that's yours.</small>
+  <label>Gofer's web address
+    <input name="gofer_url" type="url" required placeholder="https://gofer.example.com">
+  </label>
+  <small>Where people reach Gofer's web UI. Each check on Github links to its run's page there.</small>
   <label>Gofer's external events address
     <input name="events_address" type="url" required placeholder="https://gofer.example.com:8081">
   </label>
@@ -31,6 +35,8 @@ ready for the next steps.
   <strong id="github-app-result-title"></strong>
   <p id="github-app-result-error" hidden></p>
   <div id="github-app-result-details" hidden>
+    <p>Next, <a id="github-app-install-link">install the app</a> (step 2). Its
+    <a id="github-app-settings-link">settings page</a> is where you can give it a logo.</p>
     <p>This page only shows these once. If you lose them, generate a new private key and set a new webhook secret
     from the app's settings.</p>
     <label>App ID
@@ -54,6 +60,8 @@ ready for the next steps.
   // https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest
   (function () {
     const stateKey = "gofer-github-app-state";
+    // The trip to Github and back reloads this page, so the web address is kept here for the config it shows after.
+    const goferUrlKey = "gofer-github-app-gofer-url";
     const thisPage = window.location.origin + window.location.pathname;
 
     document.getElementById("github-app-form").addEventListener("submit", function (event) {
@@ -71,6 +79,7 @@ ready for the next steps.
         (byte) => byte.toString(16).padStart(2, "0")).join("");
       try {
         sessionStorage.setItem(stateKey, state);
+        sessionStorage.setItem(goferUrlKey, fields["gofer_url"].value.trim().replace(/\/+$/, ""));
       } catch (err) {
         alert("This page needs session storage to finish setting up the app, and your browser is blocking it.");
         return;
@@ -125,9 +134,12 @@ ready for the next steps.
     }
 
     let expectedState = null;
+    let goferUrl = null;
     try {
       expectedState = sessionStorage.getItem(stateKey);
+      goferUrl = sessionStorage.getItem(goferUrlKey);
       sessionStorage.removeItem(stateKey);
+      sessionStorage.removeItem(goferUrlKey);
     } catch (err) {}
 
     if (!expectedState || params.get("state") !== expectedState) {
@@ -156,6 +168,13 @@ ready for the next steps.
         document.getElementById("github-app-id").value = app.id;
         document.getElementById("github-app-webhook-secret").value = app.webhook_secret;
 
+        // An organization's apps live under its own settings, so the settings link depends on who owns the app.
+        document.getElementById("github-app-install-link").href =
+          "https://github.com/apps/" + app.slug + "/installations/new";
+        document.getElementById("github-app-settings-link").href = app.owner.type === "Organization"
+          ? "https://github.com/organizations/" + app.owner.login + "/settings/apps/" + app.slug
+          : "https://github.com/settings/apps/" + app.slug;
+
         const keyFile = app.slug + ".private-key.pem";
         document.getElementById("github-app-key-download").addEventListener("click", function () {
           const link = document.createElement("a");
@@ -175,7 +194,8 @@ ready for the next steps.
           "[extensions.install.settings]\n" +
           'app_id = "' + app.id + '"\n' +
           'app_key = "global_secret{{github-app-key}}"\n' +
-          'app_webhook_secret = "global_secret{{github-app-webhook-secret}}"';
+          'app_webhook_secret = "global_secret{{github-app-webhook-secret}}"' +
+          (goferUrl ? '\ngofer_url = "' + goferUrl + '"' : "");
 
         document.getElementById("github-app-result-details").hidden = false;
       })
@@ -183,9 +203,16 @@ ready for the next steps.
   })();
 </script>
 
-The webhook, permissions, and events the form sets are below, in case you'd rather create the app by hand or check
-an existing one. An app made by hand also needs a webhook secret, like the output of `openssl rand -hex 32`, and a
-private key from "Generate a private key" on its settings page.
+### Creating the app by hand
+
+If you used the form above, skip to [step 2](#2-install-the-app); it already set all of this. These are the settings
+the form uses, in case you'd rather create the app by hand or check an existing one.
+
+On the app's **General** settings page, set the **Webhook URL** to `/api/external/github` on Gofer's external events
+address, like `https://gofer.example.com:8081/api/external/github`. Set the **Webhook secret** to a long random string,
+like the output of `openssl rand -hex 32`, and use **Generate a private key** to get the app's key.
+
+On its **Permissions & events** page, give it these permissions:
 
 | Permission    | Access         | Why                                                         |
 | ------------- | -------------- | ----------------------------------------------------------- |
@@ -194,28 +221,19 @@ private key from "Generate a private key" on its settings page.
 | Pull requests | Read-only      | Github only sends pull request events with this.            |
 | Metadata      | Read-only      | Every Github app has this; Github adds it if you don't.     |
 
-Subscribe to the **Push**, **Pull request**, and **Release** events. Those are the
-[events the extension supports](variables.md). The webhook goes to `/api/external/github` on Gofer's external events
-address.
-
-<div class="box note">
-  <div class="text">
-  <strong>Note:</strong>
-
-  <p>
-
-  If you need a logo for your new Github application you're welcome to use
-  [logo-small](../../../../assets/logo-small.png)
-  </p>
-  </div>
-</div>
+Then, under **Subscribe to events** on the same page, check **Push**, **Pull request**, and **Release**. Those are the
+[events the extension supports](variables.md).
 
 ## 2. Install the app
 
-Once the Github application has been created,
-[install it](https://docs.github.com/en/developers/apps/managing-github-apps/installing-github-apps) on the account or
-organization that owns the repositories you want Gofer to build. "Install App" is in the sidebar of the app's settings
-page. Choosing only the repositories you have pipelines for keeps the app's access to a minimum.
+[Install the app](https://docs.github.com/en/developers/apps/managing-github-apps/installing-github-apps) on the account
+or organization that owns the repositories you want Gofer to build. If you used the form, it links straight to this;
+otherwise open the app from [your Github apps](https://github.com/settings/apps), or for an app an organization owns,
+the organization's **Settings → Developer settings → GitHub Apps**. "Install App" is in the sidebar of the app's
+settings page. Choosing only the repositories you have pipelines for keeps the app's access to a minimum.
+
+While you're on the app's settings page, this is a good time to give it a logo under **Display information**. It's what
+Github shows next to the app's checks. You're welcome to use [Gofer's](../../../../assets/logo-small.png).
 
 Every webhook says which installation it came from, so one app can be installed on as many accounts and organizations
 as you like and Gofer doesn't need to be told about them. Github only lets you install an app outside the account that
@@ -235,9 +253,9 @@ gofer secret global put github-app-webhook-secret
 
 ## 4. Add the extension to Gofer's config
 
-Add an `[[extensions.install]]` entry like the [example below](#example), with your app ID and
-references to the two secrets. The form in step 1 shows it with your app ID filled in. github comes with Gofer, so it
-doesn't need a `manifest`.
+Add an `[[extensions.install]]` entry like the [example below](#example), with your app ID, references to the two
+secrets, and `gofer_url` set to Gofer's web address so each check links to its run. The form in step 1 shows it with
+these filled in. github comes with Gofer, so it doesn't need a `manifest`.
 
 `gofer extension manifest github` prints this block for you, with every setting documented.
 
@@ -285,30 +303,7 @@ app_webhook_secret = "global_secret{{github-app-webhook-secret}}"
 gofer_url = "https://gofer.example.com"
 ```
 
-<div class="box note">
-  <div class="text">
-  <strong>Note:</strong>
-
-  <p>Before Gofer 0.12 the private key had to be base64 encoded. It's now passed exactly as Github gives it to you;
-  store the original <code>.pem</code> file, not the base64 version.</p>
-  </div>
-</div>
-
 <style>
-.box {
-    padding: 10px 15px;
-    margin: 10px 0;
-    align-items: center;
-}
-
-.note {
-    border-left: 5px solid #0074d9;
-}
-
-.danger {
-    border-left: 5px solid #FF6961;
-}
-
 .github-app-form {
     display: flex;
     flex-direction: column;
