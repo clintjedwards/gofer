@@ -247,10 +247,6 @@ function renderCliTips(pipeline) {
   return [
     tip("See this pipeline from your terminal:", `gofer pipeline get ${pipeline.pipeline_id}${namespaceFlag()}`),
     tip("Start a run:", `gofer pipeline run ${pipeline.pipeline_id}${namespaceFlag()}`),
-    tip(
-      "Start one with a secret it shouldn't store:",
-      `gofer pipeline run ${pipeline.pipeline_id} --secret-variable API_KEY${namespaceFlag()}`,
-    ),
     tip("Pause it for a week:", `gofer pipeline disable ${pipeline.pipeline_id} --for 7d${namespaceFlag()}`),
   ].join("");
 }
