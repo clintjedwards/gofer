@@ -257,6 +257,14 @@ A string, one of:
 | `subscriptions` |  |
 | `logs` |  |
 
+## ExtensionSummary
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `id` | string | yes |  |
+| `state` | [extension_state](#extension_state) | yes |  |
+| `state_reason` | string | yes | Why the extension is in its current state; set when it failed to start or was stopped. |
+
 ## FieldChange
 
 | Field | Type | Required | Description |
@@ -346,6 +354,22 @@ A string, one of:
 | ----- | ---- | -------- | ----------- |
 | `bootstrap_token_created` | boolean | yes |  |
 | `ignore_pipeline_run_events` | boolean | yes |  |
+
+## GetSystemStatusResponse
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `accepting_runs` | boolean | yes | Whether Gofer is starting new runs; false while `ignore_pipeline_run_events` is set in the system preferences. |
+| `commit` | string | yes | The commit the server was built from. |
+| `extensions` | array of [ExtensionSummary](#extensionsummary) | yes | Every installed extension, sorted by id. |
+| `namespaces` | integer | yes |  |
+| `pipelines` | [PipelineCounts](#pipelinecounts) | yes |  |
+| `runs` | [RunCounts](#runcounts) | yes |  |
+| `semver` | string | yes | The semver version of the server. |
+| `started` | integer | yes | When the server started, in epoch milliseconds. |
+| `storage` | [StorageUsage](#storageusage) | yes |  |
+| `user_tokens` | integer | yes | User tokens that can still be used; tokens Gofer makes for runs and extensions aren't counted. |
+| `warnings` | array of string | yes | Server settings an operator probably didn't mean to leave on. |
 
 ## GetTaskExecutionResponse
 
@@ -603,6 +627,15 @@ A string, one of:
 | ----- | ---- | -------- | ----------- |
 | `created` | integer | yes | Time in epoch milliseconds that this object was registered. |
 | `key` | string | yes | The identifier for the object value. |
+| `size` | integer | yes | How big the object is, in bytes. |
+
+## ObjectStoreUsage
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `limit_bytes` | integer (nullable) | no | The most objects can take up together, in bytes. Missing when there's no limit. |
+| `max_size` | string | yes | The server's `object_store.max_size` setting, which `limit_bytes` is worked out from. |
+| `used_bytes` | integer | yes | Bytes taken up by every pipeline's and extension's objects. |
 
 ## Parameter
 
@@ -636,6 +669,13 @@ A collection of logically grouped tasks. A task is a unit of work wrapped in a d
 | ----- | ---- | -------- | ----------- |
 | `config` | [Config](#config) | yes | User controlled data for the targeted pipeline. |
 | `metadata` | [Metadata](#metadata) | yes | Macro level details on the targeted pipeline. |
+
+## PipelineCounts
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `disabled` | integer | yes |  |
+| `total` | integer | yes |  |
 
 ## PipelineState
 
@@ -835,6 +875,18 @@ A run is one or more tasks being executed on behalf of some extension. Run is a 
 | `token_id` | string (nullable) | no | The unique identifier for Gofer's auto-inject token. This feature is so that users can easily use Gofer's API with a ready injected token into the run just-in-time. If this is None this run had no tasks with the `inject_api_token` setting enabled. The token is deleted when the run ends, since only the run's own tasks use it. |
 | `variables` | array of [Variable](#variable) | yes | Run level environment variables to be passed to each task execution. |
 
+## RunCounts
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `cancelled_last_day` | integer | yes |  |
+| `failed_last_day` | integer | yes |  |
+| `global_limit` | integer | yes | The most runs that can be in progress at once across Gofer, from `api.global_run_concurrency_limit`. 0 is unlimited. |
+| `queued` | integer | yes | Runs waiting for a free slot. |
+| `running` | integer | yes |  |
+| `successful_last_day` | integer | yes | Runs that finished in the last 24 hours, by how they went. |
+| `total` | integer | yes | Every run Gofer has a record of. |
+
 ## Secret
 
 | Field | Type | Required | Description |
@@ -873,6 +925,14 @@ One of the variants below. Variants without a payload are sent as a plain string
 | `base` | string | yes | The image to start from, like `rust:1-trixie`. |
 | `keep` | [Keep](#keep) (nullable) | no | Moves what it lists onto another base image once every step has run, leaving everything else behind. |
 | `steps` | array of [Step](#step) | yes |  |
+
+## StorageUsage
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `database_bytes` | integer | yes | Size of Gofer's database file, including its write-ahead log. |
+| `images_bytes` | integer | yes | Bytes taken up by the images tasks and extensions run as. Pipelines and extensions share image layers, so each layer counts once. |
+| `object_store` | [ObjectStoreUsage](#objectstoreusage) | yes |  |
 
 ## Subscription
 

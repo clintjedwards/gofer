@@ -188,6 +188,9 @@ pub struct ApiState {
     /// Held while an extension is being started, stopped, or swapped so two reloads can't fight over the same
     /// container.
     extension_lock: tokio::sync::Mutex<()>,
+
+    /// When this server started, in epoch milliseconds.
+    started: u64,
 }
 
 impl ApiState {
@@ -219,6 +222,7 @@ impl ApiState {
             web_logins: DashMap::new(),
             request_callers: DashMap::new(),
             extension_lock: tokio::sync::Mutex::new(()),
+            started: epoch_milli(),
         }
     }
 }
@@ -767,6 +771,9 @@ fn register_routes(api: &mut ApiDescription<Arc<ApiState>>) {
     /* /api/system */
     api.register(system::get_system_preferences).unwrap();
     api.register(system::update_system_preferences).unwrap();
+
+    /* /api/system/status */
+    api.register(system::get_system_status).unwrap();
 
     /* /api/system/metadata */
     api.register(system::get_system_metadata).unwrap();

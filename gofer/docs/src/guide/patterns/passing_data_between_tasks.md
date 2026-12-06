@@ -54,11 +54,8 @@ pipeline.Task(sdk.NewTask("keep-report", "alpine:3.22").
     Script(`gofer pipeline object put report /gofer/run/report.html --force`))
 ```
 
-Pipeline objects last across runs, but the oldest ones are deleted once a pipeline has `pipeline_object_limit` of
-them, and every run writes to the same keys.
-
-If tasks can't reach Gofer, check `server.extension_address`. That's where `GOFER_API_BASE_URL` comes from, since
-tasks and extensions sit on the same container network.
+Pipeline objects last across runs until they're deleted. Each pipeline has a limit on how much space its objects take
+up, `pipeline_max_size`, and an upload that would go over it fails the task that made it.
 
 ## Things that trip people up
 

@@ -22,9 +22,7 @@ gofer pipeline object get my_key1 --pipeline my-pipeline
 Inside a task you can leave off `--pipeline`. The CLI falls back to `GOFER_PIPELINE_ID`, which Gofer sets on every
 task.
 
-The limitation to pipeline objects is that there's a limit to how many can be stored per pipeline
-(`pipeline_object_limit`). Once that limit is reached the oldest object in the store will be removed for the newest
-object. Overwriting an existing object with `--force` counts it as the newest.
+Pipeline objects are kept until you delete them. Each pipeline can store up to `pipeline_max_size` of objects.
 
 ## Keys
 

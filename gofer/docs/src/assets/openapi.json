@@ -3453,6 +3453,34 @@
         }
       }
     },
+    "/api/system/status": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Get an overview of how Gofer is doing.",
+        "description": "Meant for operators: version, uptime, runs, extension health, disk use, and settings worth a second look.",
+        "operationId": "get_system_status",
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetSystemStatusResponse"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/tokens": {
       "get": {
         "tags": [
@@ -4512,6 +4540,26 @@
           "logs"
         ]
       },
+      "ExtensionSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/extension_state"
+          },
+          "state_reason": {
+            "description": "Why the extension is in its current state; set when it failed to start or was stopped.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "state_reason"
+        ]
+      },
       "FieldChange": {
         "type": "object",
         "properties": {
@@ -4747,6 +4795,76 @@
         "required": [
           "bootstrap_token_created",
           "ignore_pipeline_run_events"
+        ]
+      },
+      "GetSystemStatusResponse": {
+        "type": "object",
+        "properties": {
+          "accepting_runs": {
+            "description": "Whether Gofer is starting new runs; false while `ignore_pipeline_run_events` is set in the system preferences.",
+            "type": "boolean"
+          },
+          "commit": {
+            "description": "The commit the server was built from.",
+            "type": "string"
+          },
+          "extensions": {
+            "description": "Every installed extension, sorted by id.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExtensionSummary"
+            }
+          },
+          "namespaces": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "pipelines": {
+            "$ref": "#/components/schemas/PipelineCounts"
+          },
+          "runs": {
+            "$ref": "#/components/schemas/RunCounts"
+          },
+          "semver": {
+            "description": "The semver version of the server.",
+            "type": "string"
+          },
+          "started": {
+            "description": "When the server started, in epoch milliseconds.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "storage": {
+            "$ref": "#/components/schemas/StorageUsage"
+          },
+          "user_tokens": {
+            "description": "User tokens that can still be used; tokens Gofer makes for runs and extensions aren't counted.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "warnings": {
+            "description": "Server settings an operator probably didn't mean to leave on.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "accepting_runs",
+          "commit",
+          "extensions",
+          "namespaces",
+          "pipelines",
+          "runs",
+          "semver",
+          "started",
+          "storage",
+          "user_tokens",
+          "warnings"
         ]
       },
       "GetTaskExecutionResponse": {
@@ -5922,11 +6040,44 @@
           "key": {
             "description": "The identifier for the object value.",
             "type": "string"
+          },
+          "size": {
+            "description": "How big the object is, in bytes.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
           }
         },
         "required": [
           "created",
-          "key"
+          "key",
+          "size"
+        ]
+      },
+      "ObjectStoreUsage": {
+        "type": "object",
+        "properties": {
+          "limit_bytes": {
+            "nullable": true,
+            "description": "The most objects can take up together, in bytes. Missing when there's no limit.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "max_size": {
+            "description": "The server's `object_store.max_size` setting, which `limit_bytes` is worked out from.",
+            "type": "string"
+          },
+          "used_bytes": {
+            "description": "Bytes taken up by every pipeline's and extension's objects.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "max_size",
+          "used_bytes"
         ]
       },
       "Parameter": {
@@ -6035,6 +6186,25 @@
         "required": [
           "config",
           "metadata"
+        ]
+      },
+      "PipelineCounts": {
+        "type": "object",
+        "properties": {
+          "disabled": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "disabled",
+          "total"
         ]
       },
       "PipelineState": {
@@ -6617,6 +6787,59 @@
           "variables"
         ]
       },
+      "RunCounts": {
+        "type": "object",
+        "properties": {
+          "cancelled_last_day": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "failed_last_day": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "global_limit": {
+            "description": "The most runs that can be in progress at once across Gofer, from `api.global_run_concurrency_limit`. 0 is unlimited.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "queued": {
+            "description": "Runs waiting for a free slot.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "running": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "successful_last_day": {
+            "description": "Runs that finished in the last 24 hours, by how they went.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "total": {
+            "description": "Every run Gofer has a record of.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "cancelled_last_day",
+          "failed_last_day",
+          "global_limit",
+          "queued",
+          "running",
+          "successful_last_day",
+          "total"
+        ]
+      },
       "Secret": {
         "type": "object",
         "properties": {
@@ -6764,6 +6987,31 @@
         "required": [
           "base",
           "steps"
+        ]
+      },
+      "StorageUsage": {
+        "type": "object",
+        "properties": {
+          "database_bytes": {
+            "description": "Size of Gofer's database file, including its write-ahead log.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "images_bytes": {
+            "description": "Bytes taken up by the images tasks and extensions run as. Pipelines and extensions share image layers, so each layer counts once.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "object_store": {
+            "$ref": "#/components/schemas/ObjectStoreUsage"
+          }
+        },
+        "required": [
+          "database_bytes",
+          "images_bytes",
+          "object_store"
         ]
       },
       "Subscription": {

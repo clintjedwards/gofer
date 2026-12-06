@@ -7,27 +7,31 @@ pub struct ObjectStorePipelineKey {
     pub namespace_id: String,
     pub pipeline_id: String,
     pub key: String,
+    pub size: i64,
     pub created: String,
 }
 
-pub async fn insert(
+/// Inserts the object, or replaces the size and created time of one already stored under the same key.
+pub async fn upsert(
     conn: &mut SqliteConnection,
     object_store_pipeline_key: &ObjectStorePipelineKey,
 ) -> Result<(), StorageError> {
-    let sql = "INSERT INTO object_store_pipeline_keys (namespace_id, pipeline_id, key, created) VALUES (?, ?, ?, ?);";
+    let sql = "INSERT INTO object_store_pipeline_keys (namespace_id, pipeline_id, key, size, created) \
+        VALUES (?, ?, ?, ?, ?) \
+        ON CONFLICT (namespace_id, pipeline_id, key) DO UPDATE SET size = excluded.size, created = excluded.created;";
 
     let query = sqlx::query(sql)
         .bind(&object_store_pipeline_key.namespace_id)
         .bind(&object_store_pipeline_key.pipeline_id)
         .bind(&object_store_pipeline_key.key)
+        .bind(object_store_pipeline_key.size)
         .bind(&object_store_pipeline_key.created);
 
     query
         .execute(conn)
+        .map_ok(|_| ())
         .map_err(|e| map_sqlx_error(e, sql))
-        .await?;
-
-    Ok(())
+        .await
 }
 
 pub async fn list(
@@ -35,7 +39,7 @@ pub async fn list(
     namespace_id: &str,
     pipeline_id: &str,
 ) -> Result<Vec<ObjectStorePipelineKey>, StorageError> {
-    let sql = "SELECT namespace_id, pipeline_id, key, created FROM object_store_pipeline_keys \
+    let sql = "SELECT namespace_id, pipeline_id, key, size, created FROM object_store_pipeline_keys \
         WHERE namespace_id = ? AND pipeline_id = ? ORDER BY created ASC;";
 
     let query = sqlx::query_as::<_, ObjectStorePipelineKey>(sql)
@@ -48,25 +52,51 @@ pub async fn list(
         .await
 }
 
-pub async fn update_created(
+pub async fn get(
     conn: &mut SqliteConnection,
     namespace_id: &str,
     pipeline_id: &str,
     key: &str,
-    created: &str,
-) -> Result<(), StorageError> {
-    let sql = "UPDATE object_store_pipeline_keys SET created = ? \
-    WHERE namespace_id = ? AND pipeline_id = ? AND key = ?;";
+) -> Result<ObjectStorePipelineKey, StorageError> {
+    let sql = "SELECT namespace_id, pipeline_id, key, size, created FROM object_store_pipeline_keys \
+        WHERE namespace_id = ? AND pipeline_id = ? AND key = ?;";
 
-    let query = sqlx::query(sql)
-        .bind(created)
+    let query = sqlx::query_as::<_, ObjectStorePipelineKey>(sql)
         .bind(namespace_id)
         .bind(pipeline_id)
         .bind(key);
 
     query
-        .execute(conn)
-        .map_ok(|_| ())
+        .fetch_one(conn)
+        .map_err(|e| map_sqlx_error(e, sql))
+        .await
+}
+
+/// How many bytes a pipeline's objects take up.
+pub async fn total_size(
+    conn: &mut SqliteConnection,
+    namespace_id: &str,
+    pipeline_id: &str,
+) -> Result<i64, StorageError> {
+    let sql = "SELECT COALESCE(SUM(size), 0) FROM object_store_pipeline_keys \
+        WHERE namespace_id = ? AND pipeline_id = ?;";
+
+    let query = sqlx::query_scalar::<_, i64>(sql)
+        .bind(namespace_id)
+        .bind(pipeline_id);
+
+    query
+        .fetch_one(conn)
+        .map_err(|e| map_sqlx_error(e, sql))
+        .await
+}
+
+/// How many bytes every pipeline's objects take up together.
+pub async fn total_size_all(conn: &mut SqliteConnection) -> Result<i64, StorageError> {
+    let sql = "SELECT COALESCE(SUM(size), 0) FROM object_store_pipeline_keys;";
+
+    sqlx::query_scalar::<_, i64>(sql)
+        .fetch_one(conn)
         .map_err(|e| map_sqlx_error(e, sql))
         .await
 }
@@ -118,25 +148,28 @@ mod tests {
 
         crate::storage::namespaces::insert(&mut conn, &namespace).await?;
 
-        let pipeline_metadata = crate::storage::pipeline_metadata::PipelineMetadata {
-            namespace_id: "some_id".into(),
-            pipeline_id: "some_pipeline_id".into(),
-            state: "some_state".into(),
-            disabled_until: "0".into(),
-            created: "some_time".into(),
-            modified: "some_time_mod".into(),
-        };
+        for pipeline_id in ["some_pipeline_id", "other_pipeline_id"] {
+            let pipeline_metadata = crate::storage::pipeline_metadata::PipelineMetadata {
+                namespace_id: "some_id".into(),
+                pipeline_id: pipeline_id.into(),
+                state: "some_state".into(),
+                disabled_until: "0".into(),
+                created: "some_time".into(),
+                modified: "some_time_mod".into(),
+            };
 
-        crate::storage::pipeline_metadata::insert(&mut conn, &pipeline_metadata).await?;
+            crate::storage::pipeline_metadata::insert(&mut conn, &pipeline_metadata).await?;
+        }
 
         let object_store_pipeline_key = ObjectStorePipelineKey {
             namespace_id: "some_id".into(),
             pipeline_id: "some_pipeline_id".into(),
             key: "some_id".into(),
+            size: 10,
             created: "some_time".into(),
         };
 
-        insert(&mut conn, &object_store_pipeline_key).await?;
+        upsert(&mut conn, &object_store_pipeline_key).await?;
 
         Ok((harness, conn))
     }
@@ -164,28 +197,66 @@ mod tests {
             some_object_store_pipeline_key.pipeline_id,
             "some_pipeline_id"
         );
+        assert_eq!(some_object_store_pipeline_key.size, 10);
         assert_eq!(some_object_store_pipeline_key.created, "some_time");
     }
 
     #[tokio::test]
-    async fn test_update_created_object_store_pipeline_key() {
+    async fn test_upsert_replaces_object_store_pipeline_key() {
         let (_harness, mut conn) = setup().await.expect("Failed to set up DB");
 
-        update_created(
+        upsert(
             &mut conn,
-            "some_id",
-            "some_pipeline_id",
-            "some_id",
-            "some_new_time",
+            &ObjectStorePipelineKey {
+                namespace_id: "some_id".into(),
+                pipeline_id: "some_pipeline_id".into(),
+                key: "some_id".into(),
+                size: 25,
+                created: "some_new_time".into(),
+            },
         )
         .await
-        .expect("Failed to update object_store_pipeline_key");
+        .expect("Failed to upsert object_store_pipeline_key");
 
-        let object_store_pipeline_keys = list(&mut conn, "some_id", "some_pipeline_id")
+        let object = get(&mut conn, "some_id", "some_pipeline_id", "some_id")
             .await
-            .expect("Failed to list object_store_pipeline_keys");
+            .expect("Failed to get object_store_pipeline_key");
 
-        assert_eq!(object_store_pipeline_keys[0].created, "some_new_time");
+        assert_eq!(object.size, 25);
+        assert_eq!(object.created, "some_new_time");
+    }
+
+    #[tokio::test]
+    async fn test_total_size_object_store_pipeline_keys() {
+        let (_harness, mut conn) = setup().await.expect("Failed to set up DB");
+
+        upsert(
+            &mut conn,
+            &ObjectStorePipelineKey {
+                namespace_id: "some_id".into(),
+                pipeline_id: "other_pipeline_id".into(),
+                key: "some_id".into(),
+                size: 5,
+                created: "some_time".into(),
+            },
+        )
+        .await
+        .expect("Failed to upsert object_store_pipeline_key");
+
+        let pipeline_total = total_size(&mut conn, "some_id", "some_pipeline_id")
+            .await
+            .expect("Failed to get total size");
+        assert_eq!(pipeline_total, 10);
+
+        let empty_total = total_size(&mut conn, "some_id", "missing_pipeline_id")
+            .await
+            .expect("Failed to get total size");
+        assert_eq!(empty_total, 0);
+
+        let total = total_size_all(&mut conn)
+            .await
+            .expect("Failed to get total size");
+        assert_eq!(total, 15);
     }
 
     #[tokio::test]

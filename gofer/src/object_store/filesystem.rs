@@ -24,7 +24,10 @@ pub struct Config {
 }
 
 #[derive(Debug)]
-pub struct Engine(LocalFileSystem);
+pub struct Engine {
+    store: LocalFileSystem,
+    path: String,
+}
 
 impl Engine {
     pub async fn new(config: &Config) -> Self {
@@ -34,35 +37,42 @@ impl Engine {
 
         // Keys are `/` separated, so each pipeline, run, and extension gets its own directory. Cleanup removes them
         // once they're empty, otherwise every expired run would leave an empty directory behind.
-        let store = LocalFileSystem::new_with_prefix(config.path)
+        let store = LocalFileSystem::new_with_prefix(&config.path)
             .unwrap()
             .with_automatic_cleanup(true);
 
-        Engine(store)
+        Engine {
+            store,
+            path: config.path,
+        }
     }
+}
+
+/// The total size of the filesystem `path` is on, in bytes.
+fn filesystem_size(path: &str) -> std::io::Result<u64> {
+    let c_path = std::ffi::CString::new(path)?;
+
+    // SAFETY: `c_path` is a valid C string that outlives the call, and statvfs only writes into `stat`.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    // The field types differ between platforms, so the casts aren't always no-ops.
+    #[allow(clippy::unnecessary_cast)]
+    Ok(stat.f_blocks as u64 * stat.f_frsize as u64)
 }
 
 #[async_trait]
 impl ObjectStore for Engine {
-    async fn exists(&self, key: &str) -> Result<bool, ObjectStoreError> {
-        let path = object_store::path::Path::from(key);
-
-        match self.0.head(&path).await {
-            Ok(_) => Ok(true),
-            Err(e) => {
-                if let object_store::Error::NotFound { path: _, source: _ } = e {
-                    Ok(false)
-                } else {
-                    Err(ObjectStoreError::from(e))
-                }
-            }
-        }
-    }
-
     async fn get(&self, key: &str) -> Result<Bytes, ObjectStoreError> {
         let path = object_store::path::Path::from(key);
 
-        let result = self.0.get(&path).await.map_err(ObjectStoreError::from)?;
+        let result = self
+            .store
+            .get(&path)
+            .await
+            .map_err(ObjectStoreError::from)?;
 
         let object = result.bytes().await.map_err(ObjectStoreError::from)?;
 
@@ -77,7 +87,7 @@ impl ObjectStore for Engine {
         let path = object_store::path::Path::from(key);
 
         let object_stream = self
-            .0
+            .store
             .get(&path)
             .await
             .map_err(ObjectStoreError::from)?
@@ -91,7 +101,7 @@ impl ObjectStore for Engine {
     async fn put(&self, key: &str, content: Bytes, force: bool) -> Result<(), ObjectStoreError> {
         let path = object_store::path::Path::from(key);
 
-        let meta = self.0.head(&path).await;
+        let meta = self.store.head(&path).await;
 
         // We've found an object, but the user did not pass force, return an error.
         if meta.is_ok() && !force {
@@ -100,7 +110,7 @@ impl ObjectStore for Engine {
 
         let payload = object_store::PutPayload::from_bytes(content);
 
-        self.0
+        self.store
             .put(&path, payload)
             .await
             .map_err(ObjectStoreError::from)?;
@@ -108,39 +118,70 @@ impl ObjectStore for Engine {
         Ok(())
     }
 
-    // This function should probably have some clean up in case we don't fully successfully write the
-    // file in it's entirety.
     async fn put_stream(
         &self,
         key: &str,
-        mut content: Pin<Box<dyn Stream<Item = Bytes> + Send>>,
-    ) -> Result<(), ObjectStoreError> {
+        mut content: Pin<Box<dyn Stream<Item = Result<Bytes, ObjectStoreError>> + Send>>,
+    ) -> Result<u64, ObjectStoreError> {
         let path = object_store::path::Path::from(key);
 
+        // The upload is written to a temporary file and only moved to `path` by `finish`, so aborting leaves
+        // whatever was at `path` before untouched.
         let upload = self
-            .0
+            .store
             .put_multipart(&path)
             .await
             .map_err(ObjectStoreError::from)?;
 
         let mut writer = WriteMultipart::new(upload);
+        let mut written: u64 = 0;
 
-        // Read from the user stream chunk by chunk
         while let Some(chunk) = content.next().await {
-            writer.write(&chunk);
+            match chunk {
+                Ok(chunk) => {
+                    written += chunk.len() as u64;
+                    writer.write(&chunk);
+                }
+                Err(e) => {
+                    let _ = writer.abort().await;
+                    return Err(e);
+                }
+            }
         }
 
         writer.finish().await.map_err(ObjectStoreError::from)?;
 
-        Ok(())
+        Ok(written)
+    }
+
+    async fn rename(&self, from: &str, to: &str) -> Result<(), ObjectStoreError> {
+        let from = object_store::path::Path::from(from);
+        let to = object_store::path::Path::from(to);
+
+        self.store
+            .rename(&from, &to)
+            .await
+            .map_err(ObjectStoreError::from)
     }
 
     async fn delete(&self, key: &str) -> Result<(), ObjectStoreError> {
         let path = object_store::path::Path::from(key);
 
-        self.0.delete(&path).await.map_err(ObjectStoreError::from)?;
+        self.store
+            .delete(&path)
+            .await
+            .map_err(ObjectStoreError::from)?;
 
         Ok(())
+    }
+
+    async fn capacity(&self) -> Result<Option<u64>, ObjectStoreError> {
+        filesystem_size(&self.path).map(Some).map_err(|e| {
+            ObjectStoreError::Internal(format!(
+                "Could not read the size of the filesystem at '{}'; {e}",
+                self.path
+            ))
+        })
     }
 }
 
@@ -198,13 +239,66 @@ pub(crate) mod tests {
 
         let test_key = "test_key_stream";
         let test_value = Bytes::from("test_value_stream");
-        let test_value_stream = stream::once(async move { test_value });
-        let test_value_stream: Pin<Box<dyn Stream<Item = Bytes> + Send>> =
-            Box::pin(test_value_stream);
-
-        harness.db.put_stream(test_key, test_value_stream).await?;
+        let written = harness
+            .db
+            .put_stream(test_key, byte_stream(vec![Ok(test_value)]))
+            .await?;
+        assert_eq!(written, 17);
 
         Ok(harness)
+    }
+
+    fn byte_stream(
+        chunks: Vec<Result<Bytes, ObjectStoreError>>,
+    ) -> Pin<Box<dyn Stream<Item = Result<Bytes, ObjectStoreError>> + Send>> {
+        Box::pin(stream::iter(chunks))
+    }
+
+    #[tokio::test]
+    /// A stream that ends in an error must not replace what was already stored, or a client that disconnects
+    /// halfway through an upload would leave a truncated object behind.
+    async fn failed_stream_keeps_old_object() {
+        let harness = setup().await.unwrap();
+
+        let err = harness
+            .put_stream(
+                "test_key",
+                byte_stream(vec![
+                    Ok(Bytes::from("partial")),
+                    Err(ObjectStoreError::TooLarge),
+                ]),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err, ObjectStoreError::TooLarge);
+
+        assert_eq!(
+            harness.get("test_key").await.unwrap(),
+            Bytes::from("test_value")
+        );
+    }
+
+    #[tokio::test]
+    async fn rename_replaces_target() {
+        let harness = setup().await.unwrap();
+
+        harness.rename("test_key_stream", "test_key").await.unwrap();
+
+        assert_eq!(
+            harness.get("test_key").await.unwrap(),
+            Bytes::from("test_value_stream")
+        );
+        assert_eq!(
+            harness.get("test_key_stream").await.unwrap_err(),
+            ObjectStoreError::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn capacity_is_reported() {
+        let harness = setup().await.unwrap();
+
+        assert!(harness.capacity().await.unwrap().unwrap() > 0);
     }
 
     #[tokio::test]

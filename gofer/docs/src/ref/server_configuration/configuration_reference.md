@@ -132,10 +132,15 @@ The object store holds values and files that tasks keep between runs. Within a r
 folder instead, which isn't configured here; see [Docker](#docker).
 [More about the object store.](../object_store/index.html)
 
-| name                   | type   | default    | description                                                                                                                                                                                                                         |
-| ---------------------- | ------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| engine                 | string | filesystem | The engine Gofer uses to store objects. The only accepted value is `filesystem`.                                                                                                                                                     |
-| pipeline_object_limit  | int    | 50         | How many objects each pipeline can store. Pipeline objects are kept until the limit is reached, then the oldest one is deleted to make room. Overwriting an object counts it as the newest. 0 is unlimited.                          |
+Sizes always need a unit, in any case: `b` for bytes, `kb`, `mb`, `gb` and `tb` count in 1000s, and `kib`, `mib`,
+`gib` and `tib` count in 1024s. A bare number like `1024` is refused. Admins can see how much of `max_size` is used
+with `gofer service info`.
+
+| name              | type   | default    | description                                                                                                                                                                                                                                                                                                                 |
+| ----------------- | ------ | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| engine            | string | filesystem | The engine Gofer uses to store objects. The only accepted value is `filesystem`.                                                                                                                                                                                                                                            |
+| max_size          | string | auto       | The most space all pipeline and extension objects can take up together. Uploads that would go over it are refused. A size like `500gb`, `unlimited`, or `auto`, which lets the engine pick; the filesystem engine uses 90% of its disk's total size, checked on every upload so a disk that's been grown counts right away. |
+| pipeline_max_size | string | 20gb       | The most space each pipeline's objects can take up. Uploads that would go over it are refused. A size like `20gb`, or `unlimited`.                                                                                                                                                                                          |
 
 ### Filesystem
 
@@ -146,7 +151,8 @@ folder instead, which isn't configured here; see [Docker](#docker).
 ```toml
 [object_store]
 engine = "filesystem"
-pipeline_object_limit = 50
+max_size = "auto"
+pipeline_max_size = "20gb"
 
 [object_store.filesystem]
 path = "/tmp/gofer_objects"

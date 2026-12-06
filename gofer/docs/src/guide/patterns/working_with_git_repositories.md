@@ -172,10 +172,9 @@ A few things to know:
 - If two runs update the cache at the same time, the last one wins. That's fine for a cache, but don't keep anything
   there you can't rebuild.
   [`Parallelism(1)`](./designing_pipelines.md#limit-pipelines-that-cant-overlap) avoids it entirely.
-- Pipeline objects past `pipeline_object_limit` get deleted, oldest first, which is why the task above falls back to
-  a fresh clone when the cache is missing.
-- The cache grows with the repo's history, since nothing ever gets pruned. If it gets too big, delete it with
-  `gofer pipeline object delete repo-cache --pipeline my-pipeline` and the next run starts over.
+- The task above falls back to a fresh clone when the cache is missing, so deleting it is always safe.
+- The cache grows with the repo's history. Once it outgrows the pipeline's `pipeline_max_size`, the upload at the end
+  fails. Delete it with `gofer pipeline object delete repo-cache --pipeline my-pipeline` and the next run starts over.
 - The cache never holds the repository's credentials, since `setupGit` doesn't save them in the repo's config.
 
 **3. Copy it into the image.** For code that sits next to your pipeline config and only needs updating when you run

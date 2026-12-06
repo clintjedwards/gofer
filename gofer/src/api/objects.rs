@@ -1,7 +1,10 @@
 use super::permissioning::{Action, ExtensionResource, NamespaceResource, Requirement};
 use crate::{
     api::{ApiState, PreflightOptions, ensure_pipeline_exists, epoch_milli, is_valid_store_key},
-    http_error, object_store, storage,
+    conf::size::{SizeLimit, format_bytes},
+    http_error,
+    object_store::{self, ObjectStoreError},
+    storage,
 };
 use anyhow::{Context, Result};
 use bytes::Bytes;
@@ -9,10 +12,11 @@ use dropshot::{
     Body, ClientErrorStatusCode, FreeformBody, HttpError, HttpResponseCreated, HttpResponseDeleted,
     HttpResponseOk, Path, Query, RequestContext, StreamingBody, endpoint,
 };
-use futures::{Stream, StreamExt, TryFutureExt};
+use futures::{StreamExt, TryFutureExt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::{pin::Pin, sync::Arc};
+use sqlx::SqliteConnection;
+use std::sync::Arc;
 use tracing::error;
 
 const LARGE_REQUEST_BODY_MAX_BYTES: usize = 50 * 1_000_000_000; // 50GB
@@ -69,45 +73,11 @@ pub struct Object {
     /// The identifier for the object value.
     pub key: String,
 
+    /// How big the object is, in bytes.
+    pub size: u64,
+
     /// Time in epoch milliseconds that this object was registered.
     pub created: u64,
-}
-
-impl Object {
-    pub fn new(key: &str) -> Self {
-        Object {
-            key: key.into(),
-            created: epoch_milli(),
-        }
-    }
-
-    fn to_pipeline_object_storage(
-        &self,
-        namespace_id: &str,
-        pipeline_id: &str,
-    ) -> Result<storage::object_store_pipeline_keys::ObjectStorePipelineKey> {
-        Ok(
-            storage::object_store_pipeline_keys::ObjectStorePipelineKey {
-                namespace_id: namespace_id.into(),
-                pipeline_id: pipeline_id.into(),
-                key: self.key.clone(),
-                created: self.created.to_string(),
-            },
-        )
-    }
-
-    fn to_extension_object_storage(
-        &self,
-        extension_id: &str,
-    ) -> Result<storage::object_store_extension_keys::ObjectStoreExtensionKey> {
-        Ok(
-            storage::object_store_extension_keys::ObjectStoreExtensionKey {
-                extension_id: extension_id.into(),
-                key: self.key.clone(),
-                created: self.created.to_string(),
-            },
-        )
-    }
 }
 
 impl TryFrom<storage::object_store_pipeline_keys::ObjectStorePipelineKey> for Object {
@@ -125,6 +95,7 @@ impl TryFrom<storage::object_store_pipeline_keys::ObjectStorePipelineKey> for Ob
 
         Ok(Object {
             key: value.key,
+            size: value.size.try_into().unwrap_or_default(),
             created,
         })
     }
@@ -145,6 +116,7 @@ impl TryFrom<storage::object_store_extension_keys::ObjectStoreExtensionKey> for 
 
         Ok(Object {
             key: value.key,
+            size: value.size.try_into().unwrap_or_default(),
             created,
         })
     }
@@ -405,238 +377,410 @@ pub async fn put_pipeline_object(
         .await?;
     }
 
-    let key = path.key;
+    let object = store_object(
+        &rqctx,
+        ObjectOwner::Pipeline {
+            namespace_id: &path.namespace_id,
+            pipeline_id: &path.pipeline_id,
+        },
+        &path.key,
+        query.force,
+        body,
+    )
+    .await?;
 
-    if let Err(e) = is_valid_store_key(&key) {
+    Ok(HttpResponseCreated(PutPipelineObjectResponse { object }))
+}
+
+/// Who an object belongs to. Pipeline and extension objects are stored and limited the same way apart from this.
+enum ObjectOwner<'a> {
+    Pipeline {
+        namespace_id: &'a str,
+        pipeline_id: &'a str,
+    },
+    Extension {
+        extension_id: &'a str,
+    },
+}
+
+impl ObjectOwner<'_> {
+    fn store_key(&self, key: &str) -> String {
+        match self {
+            ObjectOwner::Pipeline {
+                namespace_id,
+                pipeline_id,
+            } => pipeline_object_store_key(namespace_id, pipeline_id, key),
+            ObjectOwner::Extension { extension_id } => {
+                extension_object_store_key(extension_id, key)
+            }
+        }
+    }
+
+    /// The size of the object already stored under `key`, if there is one.
+    async fn existing_size(
+        &self,
+        conn: &mut SqliteConnection,
+        key: &str,
+    ) -> Result<Option<u64>, storage::StorageError> {
+        let size = match self {
+            ObjectOwner::Pipeline {
+                namespace_id,
+                pipeline_id,
+            } => storage::object_store_pipeline_keys::get(conn, namespace_id, pipeline_id, key)
+                .await
+                .map(|object| object.size),
+            ObjectOwner::Extension { extension_id } => {
+                storage::object_store_extension_keys::get(conn, extension_id, key)
+                    .await
+                    .map(|object| object.size)
+            }
+        };
+
+        match size {
+            Ok(size) => Ok(Some(size.try_into().unwrap_or_default())),
+            Err(storage::StorageError::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn upsert(
+        &self,
+        conn: &mut SqliteConnection,
+        object: &Object,
+    ) -> Result<(), storage::StorageError> {
+        let size = i64::try_from(object.size).unwrap_or(i64::MAX);
+
+        match self {
+            ObjectOwner::Pipeline {
+                namespace_id,
+                pipeline_id,
+            } => {
+                storage::object_store_pipeline_keys::upsert(
+                    conn,
+                    &storage::object_store_pipeline_keys::ObjectStorePipelineKey {
+                        namespace_id: namespace_id.to_string(),
+                        pipeline_id: pipeline_id.to_string(),
+                        key: object.key.clone(),
+                        size,
+                        created: object.created.to_string(),
+                    },
+                )
+                .await
+            }
+            ObjectOwner::Extension { extension_id } => {
+                storage::object_store_extension_keys::upsert(
+                    conn,
+                    &storage::object_store_extension_keys::ObjectStoreExtensionKey {
+                        extension_id: extension_id.to_string(),
+                        key: object.key.clone(),
+                        size,
+                        created: object.created.to_string(),
+                    },
+                )
+                .await
+            }
+        }
+    }
+}
+
+/// How much of `object_store.max_size` the auto setting takes from the store's capacity. The rest is left for the
+/// filesystem's own bookkeeping and whatever else shares the disk.
+const AUTO_MAX_SIZE_PERCENT: u64 = 90;
+
+/// The most space all objects can take up together, in bytes, or `None` when there's no limit. The capacity is
+/// asked for every time, so a disk that's been grown counts without a restart.
+pub async fn object_store_limit(api_state: &ApiState) -> Result<Option<u64>, ObjectStoreError> {
+    match api_state.config.object_store.max_size {
+        SizeLimit::Bytes(limit) => Ok(Some(limit)),
+        SizeLimit::Unlimited => Ok(None),
+        SizeLimit::Auto => Ok(api_state
+            .object_store
+            .capacity()
+            .await?
+            .map(|capacity| capacity / 100 * AUTO_MAX_SIZE_PERCENT)),
+    }
+}
+
+/// How many bytes all pipeline and extension objects take up together.
+pub async fn object_store_usage(conn: &mut SqliteConnection) -> Result<u64, storage::StorageError> {
+    let pipelines = storage::object_store_pipeline_keys::total_size_all(conn).await?;
+    let extensions = storage::object_store_extension_keys::total_size_all(conn).await?;
+
+    Ok((pipelines + extensions).try_into().unwrap_or_default())
+}
+
+/// The tightest size limit an upload has to fit under.
+struct Room {
+    /// How big the upload can be, in bytes.
+    left: u64,
+
+    /// Which limit this is and how full it is, for telling the user why their upload was refused.
+    description: String,
+}
+
+impl Room {
+    fn too_large(&self) -> HttpError {
+        HttpError::for_client_error(
+            None,
+            ClientErrorStatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "{}; this upload is bigger than the {} left",
+                self.description,
+                format_bytes(self.left)
+            ),
+        )
+    }
+}
+
+/// Works out how big an upload can be, or `None` when no limit applies. `replaced` is the size of the object the
+/// upload overwrites, since that space is freed once it lands. Without that, re-uploading a cache that barely
+/// changed would be refused once a pipeline got close to its limit.
+async fn room_for_upload(
+    api_state: &ApiState,
+    conn: &mut SqliteConnection,
+    owner: &ObjectOwner<'_>,
+    replaced: u64,
+) -> Result<Option<Room>> {
+    let mut rooms = vec![];
+
+    if let ObjectOwner::Pipeline {
+        namespace_id,
+        pipeline_id,
+    } = owner
+        && let SizeLimit::Bytes(limit) = api_state.config.object_store.pipeline_max_size
+    {
+        let used: u64 =
+            storage::object_store_pipeline_keys::total_size(conn, namespace_id, pipeline_id)
+                .await?
+                .try_into()
+                .unwrap_or_default();
+
+        rooms.push(Room {
+            left: limit.saturating_sub(used.saturating_sub(replaced)),
+            description: format!(
+                "Pipeline '{pipeline_id}' is using {} of its {} object limit",
+                format_bytes(used),
+                format_bytes(limit)
+            ),
+        });
+    }
+
+    if let Some(limit) = object_store_limit(api_state).await? {
+        let used = object_store_usage(conn).await?;
+
+        rooms.push(Room {
+            left: limit.saturating_sub(used.saturating_sub(replaced)),
+            description: format!(
+                "Gofer's object store is using {} of its {} limit, set by the server's 'object_store.max_size'",
+                format_bytes(used),
+                format_bytes(limit)
+            ),
+        });
+    }
+
+    Ok(rooms.into_iter().min_by_key(|room| room.left))
+}
+
+/// Streams an upload into the object store and records it, refusing it if it would go over a size limit.
+///
+/// The upload is written to a staging key first and only moved to its real key once it's known to fit. Otherwise an
+/// overwrite that turned out to be too big, or a client that disconnected halfway, would already have replaced the
+/// object it was overwriting.
+async fn store_object(
+    rqctx: &RequestContext<Arc<ApiState>>,
+    owner: ObjectOwner<'_>,
+    key: &str,
+    force: bool,
+    body: StreamingBody,
+) -> Result<Object, HttpError> {
+    let api_state = rqctx.context();
+
+    if let Err(e) = is_valid_store_key(key) {
         return Err(HttpError::for_bad_request(
             None,
             format!("'{key}' is not a valid key; {e}"),
         ));
     };
 
-    let force = query.force;
-    let object_store_key = pipeline_object_store_key(&path.namespace_id, &path.pipeline_id, &key);
-
-    let object_exists = api_state
-        .object_store
-        .exists(&object_store_key)
-        .await
-        .map_err(|e| {
+    // Checked before reading the body so an upload that can't be stored fails before the client sends something big.
+    // This is only a first pass; `commit_object` checks again once the upload's size is known.
+    let room = {
+        let mut conn = api_state.storage.read_conn().await.map_err(|e| {
             http_error!(
-                "Could not query object store for object",
+                "Could not open connection to database",
                 hyper::StatusCode::INTERNAL_SERVER_ERROR,
                 rqctx.request_id.clone(),
                 Some(e.into())
             )
         })?;
 
-    if object_exists && !force {
-        return Err(http_error!(
-            "Object found but 'force' query param not set",
-            hyper::StatusCode::BAD_REQUEST,
-            rqctx.request_id.clone(),
-            None
-        ));
-    }
+        let existing = owner.existing_size(&mut conn, key).await.map_err(|e| {
+            http_error!(
+                "Could not get object from database",
+                hyper::StatusCode::INTERNAL_SERVER_ERROR,
+                rqctx.request_id.clone(),
+                Some(e.into())
+            )
+        })?;
 
-    // We create a channel here to use as a stream buffer.
-    // We'll hold the tx side of this and then give the rx side to the put_stream function so that it can create
-    // the file incrementally.
-    let (tx, rx) = tokio::sync::mpsc::channel(3);
+        if existing.is_some() && !force {
+            return Err(HttpError::for_bad_request(
+                None,
+                format!("Object '{key}' already exists; pass 'force' to replace it"),
+            ));
+        }
 
-    let stream: Pin<Box<dyn Stream<Item = Bytes> + Send>> =
-        Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx));
-
-    // Next we need to upload the file using the put_stream function for our object store. To do that in parallel
-    // we spawn a new tokio task, which we hold the handle for to collect the error code afterwards.
-    let api_state_clone = api_state.clone();
-    let upload_handle = tokio::spawn(async move {
-        api_state_clone
-            .object_store
-            .put_stream(&object_store_key, stream)
+        room_for_upload(api_state, &mut conn, &owner, existing.unwrap_or(0))
             .await
+            .map_err(|e| {
+                http_error!(
+                    "Could not work out how much space is left for objects",
+                    hyper::StatusCode::INTERNAL_SERVER_ERROR,
+                    rqctx.request_id.clone(),
+                    Some(e.into())
+                )
+            })?
+    };
+
+    // Stops the upload as soon as it goes over the space left, so a client sending far too much isn't read to the
+    // end first.
+    let left = room.as_ref().map(|room| room.left);
+    let mut received: u64 = 0;
+    let content = body.into_stream().map(move |chunk| {
+        let chunk =
+            chunk.map_err(|e| ObjectStoreError::Internal(format!("Could not read upload; {e}")))?;
+
+        received += chunk.len() as u64;
+        if left.is_some_and(|left| received > left) {
+            return Err(ObjectStoreError::TooLarge);
+        }
+
+        Ok(chunk)
     });
 
-    let body_stream = body.into_stream();
-    tokio::pin!(body_stream);
+    let staging_key = format!("staging/{}", uuid::Uuid::now_v7().simple());
 
-    while let Some(chunk) = body_stream.next().await {
-        let chunk = chunk.map_err(|e| {
-            http_error!(
-                "Internal error creating new object; Could not successfully send chunks to object store",
-                hyper::StatusCode::INTERNAL_SERVER_ERROR,
-                rqctx.request_id.clone(),
-                Some(e.into())
-            )
-        })?;
+    let size = match api_state
+        .object_store
+        .put_stream(&staging_key, Box::pin(content))
+        .await
+    {
+        Ok(size) => size,
+        Err(e) => {
+            if let (ObjectStoreError::TooLarge, Some(room)) = (&e, &room) {
+                return Err(room.too_large());
+            }
 
-        if let Err(e) = tx.send(chunk).await {
             return Err(http_error!(
-                "Internal error creating new object; Could not successfully send chunks to object store",
+                "Could not successfully upload object; Object store reported errors",
                 hyper::StatusCode::INTERNAL_SERVER_ERROR,
                 rqctx.request_id.clone(),
                 Some(e.into())
             ));
         }
+    };
+
+    let result = commit_object(rqctx, &owner, key, force, &staging_key, size).await;
+
+    // Once the upload has been moved into place this finds nothing, which is fine.
+    if result.is_err()
+        && let Err(e) = api_state.object_store.delete(&staging_key).await
+        && e != ObjectStoreError::NotFound
+    {
+        error!(key = staging_key, error = %e, "Could not delete staged object upload");
     }
 
-    // Manually drop the tx side to signal to the rx side that we're done sending and it can return.
-    drop(tx);
+    result
+}
 
-    // Now that we've closed the tx end we can wait for the put_stream func to finish.
-    let upload_result = upload_handle.await.map_err(|e| {
+/// Moves a staged upload into place and records it, if it still fits.
+///
+/// The limits are checked again here because other uploads may have landed while this one was streaming. There's
+/// only one write connection, so holding it from the check through recording the object means no other upload can
+/// take the same space in between.
+async fn commit_object(
+    rqctx: &RequestContext<Arc<ApiState>>,
+    owner: &ObjectOwner<'_>,
+    key: &str,
+    force: bool,
+    staging_key: &str,
+    size: u64,
+) -> Result<Object, HttpError> {
+    let api_state = rqctx.context();
+
+    let mut conn = api_state.storage.write_conn().await.map_err(|e| {
         http_error!(
-            "Could not create upload thread for object store",
+            "Could not open connection to database",
             hyper::StatusCode::INTERNAL_SERVER_ERROR,
             rqctx.request_id.clone(),
             Some(e.into())
         )
     })?;
 
-    if let Err(e) = upload_result {
-        return Err(http_error!(
-            "Could not successfully upload object; Object store reported errors",
+    let existing = owner.existing_size(&mut conn, key).await.map_err(|e| {
+        http_error!(
+            "Could not get object from database",
             hyper::StatusCode::INTERNAL_SERVER_ERROR,
             rqctx.request_id.clone(),
             Some(e.into())
+        )
+    })?;
+
+    // Another upload stored this key while ours was streaming.
+    if existing.is_some() && !force {
+        return Err(HttpError::for_client_error(
+            None,
+            ClientErrorStatusCode::CONFLICT,
+            "object entry already exists".into(),
         ));
     }
 
-    // If all of this executed successfully then we can write to the main datastore that this was successful.
-    let mut conn = match api_state.storage.write_conn().await {
-        Ok(conn) => conn,
-        Err(e) => {
-            return Err(http_error!(
-                "Could not open connection to database",
+    let room = room_for_upload(api_state, &mut conn, owner, existing.unwrap_or(0))
+        .await
+        .map_err(|e| {
+            http_error!(
+                "Could not work out how much space is left for objects",
                 hyper::StatusCode::INTERNAL_SERVER_ERROR,
                 rqctx.request_id.clone(),
                 Some(e.into())
-            ));
-        }
-    };
+            )
+        })?;
 
-    let new_object = Object::new(&key);
-
-    let new_object_storage =
-        match new_object.to_pipeline_object_storage(&path.namespace_id, &path.pipeline_id) {
-            Ok(object) => object,
-            Err(e) => {
-                return Err(http_error!(
-                    "Could not serialize object for database",
-                    hyper::StatusCode::INTERNAL_SERVER_ERROR,
-                    rqctx.request_id.clone(),
-                    Some(e.into())
-                ));
-            }
-        };
-
-    if let Err(e) =
-        storage::object_store_pipeline_keys::insert(&mut conn, &new_object_storage).await
+    if let Some(room) = room
+        && size > room.left
     {
-        match e {
-            storage::StorageError::Exists => {
-                if !force {
-                    return Err(HttpError::for_client_error(
-                        None,
-                        ClientErrorStatusCode::CONFLICT,
-                        "object entry already exists".into(),
-                    ));
-                }
-
-                // An overwritten object counts as new so it isn't the first one evicted by the object limit.
-                if let Err(e) = storage::object_store_pipeline_keys::update_created(
-                    &mut conn,
-                    &path.namespace_id,
-                    &path.pipeline_id,
-                    &key,
-                    &new_object_storage.created,
-                )
-                .await
-                {
-                    return Err(http_error!(
-                        "Could not update object in database",
-                        hyper::StatusCode::INTERNAL_SERVER_ERROR,
-                        rqctx.request_id.clone(),
-                        Some(e.into())
-                    ));
-                }
-            }
-            _ => {
-                return Err(http_error!(
-                    "Could not insert object into database",
-                    hyper::StatusCode::INTERNAL_SERVER_ERROR,
-                    rqctx.request_id.clone(),
-                    Some(e.into())
-                ));
-            }
-        }
-    };
-
-    evict_oldest_pipeline_objects(api_state, &mut conn, &path.namespace_id, &path.pipeline_id)
-        .await;
-
-    let resp = PutPipelineObjectResponse { object: new_object };
-
-    Ok(HttpResponseCreated(resp))
-}
-
-/// Pipeline objects act as a ring buffer; once a pipeline goes over the configured limit we remove its oldest
-/// objects. Failures are only logged since the object that triggered this was already stored successfully.
-async fn evict_oldest_pipeline_objects(
-    api_state: &ApiState,
-    conn: &mut sqlx::SqliteConnection,
-    namespace_id: &str,
-    pipeline_id: &str,
-) {
-    let limit = api_state.config.object_store.pipeline_object_limit as usize;
-
-    // A limit of zero would evict everything, including the object just stored, so we treat it as unlimited.
-    if limit == 0 {
-        return;
+        return Err(room.too_large());
     }
 
-    let objects = match storage::object_store_pipeline_keys::list(conn, namespace_id, pipeline_id)
+    api_state
+        .object_store
+        .rename(staging_key, &owner.store_key(key))
         .await
-    {
-        Ok(objects) => objects,
-        Err(e) => {
-            error!(namespace_id, pipeline_id, error = %e, "Could not list pipeline objects for eviction");
-            return;
-        }
+        .map_err(|e| {
+            http_error!(
+                "Could not move uploaded object into place",
+                hyper::StatusCode::INTERNAL_SERVER_ERROR,
+                rqctx.request_id.clone(),
+                Some(e.into())
+            )
+        })?;
+
+    let object = Object {
+        key: key.into(),
+        size,
+        created: epoch_milli(),
     };
 
-    if objects.len() <= limit {
-        return;
-    }
-
-    // Objects are listed oldest first.
-    for object in objects.iter().take(objects.len() - limit) {
-        if let Err(e) = storage::object_store_pipeline_keys::delete(
-            conn,
-            namespace_id,
-            pipeline_id,
-            &object.key,
+    owner.upsert(&mut conn, &object).await.map_err(|e| {
+        http_error!(
+            "Could not insert object into database",
+            hyper::StatusCode::INTERNAL_SERVER_ERROR,
+            rqctx.request_id.clone(),
+            Some(e.into())
         )
-        .await
-        {
-            error!(namespace_id, pipeline_id, key = object.key, error = %e,
-                "Could not delete evicted pipeline object from database");
-            continue;
-        }
+    })?;
 
-        if let Err(e) = api_state
-            .object_store
-            .delete(&pipeline_object_store_key(
-                namespace_id,
-                pipeline_id,
-                &object.key,
-            ))
-            .await
-        {
-            error!(namespace_id, pipeline_id, key = object.key, error = %e,
-                "Could not delete evicted pipeline object from store");
-        }
-    }
+    Ok(object)
 }
 
 /// Delete pipeline object by key.
@@ -931,157 +1075,18 @@ pub async fn put_extension_object(
         )
         .await?;
 
-    let key = path.key;
+    let object = store_object(
+        &rqctx,
+        ObjectOwner::Extension {
+            extension_id: &path.extension_id,
+        },
+        &path.key,
+        query.force,
+        body,
+    )
+    .await?;
 
-    if let Err(e) = is_valid_store_key(&key) {
-        return Err(HttpError::for_bad_request(
-            None,
-            format!("'{key}' is not a valid key; {e}"),
-        ));
-    };
-
-    let force = query.force;
-    let object_store_key = extension_object_store_key(&path.extension_id, &key);
-
-    let object_exists = api_state
-        .object_store
-        .exists(&object_store_key)
-        .await
-        .map_err(|e| {
-            http_error!(
-                "Could not query object store for object",
-                hyper::StatusCode::INTERNAL_SERVER_ERROR,
-                rqctx.request_id.clone(),
-                Some(e.into())
-            )
-        })?;
-
-    if object_exists && !force {
-        return Err(http_error!(
-            "Object found but 'force' query param not set",
-            hyper::StatusCode::BAD_REQUEST,
-            rqctx.request_id.clone(),
-            None
-        ));
-    }
-
-    // We create a channel here to use as a stream buffer.
-    // We'll hold the tx side of this and then give the rx side to the put_stream function so that it can create
-    // the file incrementally.
-    let (tx, rx) = tokio::sync::mpsc::channel(3);
-
-    let stream: Pin<Box<dyn Stream<Item = Bytes> + Send>> =
-        Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx));
-
-    // Next we need to upload the file using the put_stream function for our object store. To do that in parallel
-    // we spawn a new tokio task, which we hold the handle for to collect the error code afterwards.
-    let api_state_clone = api_state.clone();
-    let upload_handle = tokio::spawn(async move {
-        api_state_clone
-            .object_store
-            .put_stream(&object_store_key, stream)
-            .await
-    });
-
-    let body_stream = body.into_stream();
-    tokio::pin!(body_stream);
-
-    while let Some(chunk) = body_stream.next().await {
-        let chunk = chunk.map_err(|e| {
-            http_error!(
-                "Internal error creating new object; Could not successfully send chunks to object store",
-                hyper::StatusCode::INTERNAL_SERVER_ERROR,
-                rqctx.request_id.clone(),
-                Some(e.into())
-            )
-        })?;
-
-        if let Err(e) = tx.send(chunk).await {
-            return Err(http_error!(
-                "Internal error creating new object; Could not successfully send chunks to object store",
-                hyper::StatusCode::INTERNAL_SERVER_ERROR,
-                rqctx.request_id.clone(),
-                Some(e.into())
-            ));
-        }
-    }
-
-    // Manually drop the tx side to signal to the rx side that we're done sending and it can return.
-    drop(tx);
-
-    // Now that we've closed the tx end we can wait for the put_stream func to finish.
-    let upload_result = upload_handle.await.map_err(|e| {
-        http_error!(
-            "Could not create upload thread for object store",
-            hyper::StatusCode::INTERNAL_SERVER_ERROR,
-            rqctx.request_id.clone(),
-            Some(e.into())
-        )
-    })?;
-
-    if let Err(e) = upload_result {
-        return Err(http_error!(
-            "Could not successfully upload object; Object store reported errors",
-            hyper::StatusCode::INTERNAL_SERVER_ERROR,
-            rqctx.request_id.clone(),
-            Some(e.into())
-        ));
-    }
-
-    // If all of this executed successfully then we can write to the main datastore that this was successful.
-    let mut conn = match api_state.storage.write_conn().await {
-        Ok(conn) => conn,
-        Err(e) => {
-            return Err(http_error!(
-                "Could not open connection to database",
-                hyper::StatusCode::INTERNAL_SERVER_ERROR,
-                rqctx.request_id.clone(),
-                Some(e.into())
-            ));
-        }
-    };
-
-    let new_object = Object::new(&key);
-
-    let new_object_storage = match new_object.to_extension_object_storage(&path.extension_id) {
-        Ok(object) => object,
-        Err(e) => {
-            return Err(http_error!(
-                "Could not parse objects for database",
-                hyper::StatusCode::INTERNAL_SERVER_ERROR,
-                rqctx.request_id.clone(),
-                Some(e.into())
-            ));
-        }
-    };
-
-    if let Err(e) =
-        storage::object_store_extension_keys::insert(&mut conn, &new_object_storage).await
-    {
-        match e {
-            storage::StorageError::Exists => {
-                if !force {
-                    return Err(HttpError::for_client_error(
-                        None,
-                        ClientErrorStatusCode::CONFLICT,
-                        "object entry already exists".into(),
-                    ));
-                }
-            }
-            _ => {
-                return Err(http_error!(
-                    "Could not insert object into database",
-                    hyper::StatusCode::INTERNAL_SERVER_ERROR,
-                    rqctx.request_id.clone(),
-                    Some(e.into())
-                ));
-            }
-        }
-    };
-
-    let resp = PutExtensionObjectResponse { object: new_object };
-
-    Ok(HttpResponseCreated(resp))
+    Ok(HttpResponseCreated(PutExtensionObjectResponse { object }))
 }
 
 /// Delete extension object by key.

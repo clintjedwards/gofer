@@ -6,7 +6,8 @@ small deployments.
 ```toml
 [object_store]
 engine = "filesystem"
-pipeline_object_limit = 50
+max_size = "auto" # 90% of the total size of the disk that `path` is on.
+pipeline_max_size = "20gb"
 
 [object_store.filesystem]
 path = "/tmp/gofer_objects"

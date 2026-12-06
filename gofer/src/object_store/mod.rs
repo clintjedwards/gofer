@@ -1,5 +1,6 @@
 pub mod filesystem;
 
+use crate::conf::size::SizeLimit;
 use async_trait::async_trait;
 use bytes::Bytes;
 use serde::Deserialize;
@@ -27,6 +28,10 @@ pub enum ObjectStoreError {
     #[error("entity already exists")]
     Exists,
 
+    /// The upload was bigger than the space left for it. Callers put this in the stream they hand to `put_stream`.
+    #[error("upload is larger than the space left for it")]
+    TooLarge,
+
     #[error("unexpected storage error occurred")]
     Internal(String),
 
@@ -37,7 +42,6 @@ pub enum ObjectStoreError {
 
 #[async_trait]
 pub trait ObjectStore: Debug + Send + Sync + 'static {
-    async fn exists(&self, key: &str) -> Result<bool, ObjectStoreError>;
     async fn get(&self, key: &str) -> Result<Bytes, ObjectStoreError>;
     async fn get_stream(
         &self,
@@ -46,14 +50,24 @@ pub trait ObjectStore: Debug + Send + Sync + 'static {
 
     #[allow(dead_code)]
     async fn put(&self, key: &str, content: Bytes, force: bool) -> Result<(), ObjectStoreError>;
+
+    /// Writes the stream to `key` and returns how many bytes were written. An error in the stream throws away what
+    /// was written so far and leaves anything already at `key` as it was.
     async fn put_stream(
         &self,
         key: &str,
-        mut content: Pin<Box<dyn Stream<Item = Bytes> + Send>>,
-    ) -> Result<(), ObjectStoreError>;
+        mut content: Pin<Box<dyn Stream<Item = Result<Bytes, ObjectStoreError>> + Send>>,
+    ) -> Result<u64, ObjectStoreError>;
+
+    /// Moves an object to a new key, replacing anything already there.
+    async fn rename(&self, from: &str, to: &str) -> Result<(), ObjectStoreError>;
 
     #[allow(dead_code)]
     async fn delete(&self, key: &str) -> Result<(), ObjectStoreError>;
+
+    /// The total space the store has, in bytes, or `None` for stores that don't have a fixed size, like a bucket
+    /// that just keeps billing. Asked on every upload, so a store that grows is picked up without a restart.
+    async fn capacity(&self) -> Result<Option<u64>, ObjectStoreError>;
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq, Display, EnumString)]
@@ -66,6 +80,12 @@ pub enum Engine {
 pub async fn new(
     config: &crate::conf::api::ObjectStore,
 ) -> Result<Box<dyn ObjectStore>, ObjectStoreError> {
+    if config.pipeline_max_size == SizeLimit::Auto {
+        return Err(ObjectStoreError::FailedPrecondition(
+            "'object_store.pipeline_max_size' can't be 'auto'; set a size like '20gb' or 'unlimited'".into(),
+        ));
+    }
+
     #[allow(clippy::match_single_binding)]
     match config.engine {
         Engine::Filesystem => {

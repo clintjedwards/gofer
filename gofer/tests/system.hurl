@@ -9,3 +9,19 @@ Content-Type: application/json
 Authorization: Bearer {{secret}}
 {}
 HTTP 200
+
+# Other tests run alongside this one, so only what they can't change is checked exactly. The test server runs
+# without TLS and with the default secret encryption key, which are both worth a warning.
+GET http://localhost:8080/api/system/status
+gofer-api-version: v0
+Authorization: Bearer {{secret}}
+HTTP 200
+[Asserts]
+jsonpath "$.started" > 0
+jsonpath "$.accepting_runs" == true
+jsonpath "$.runs.global_limit" == 2000
+jsonpath "$.namespaces" >= 1
+jsonpath "$.storage.database_bytes" > 0
+jsonpath "$.warnings" count == 2
+jsonpath "$.warnings[0]" contains "server.use_tls"
+jsonpath "$.warnings[1]" contains "secret_store.sqlite.encryption_key"

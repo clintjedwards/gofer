@@ -4,8 +4,6 @@ Nothing right now.
 
 # Small things I want to keep track of that I definitely need to do.
 
-* Now that we got rid of run_objects we should change pipeline_objects to instead have storage size caps and reevaluate
-  LRU style.
 * Let extension manifests declare the additional roles an extension needs, instead of operators having to know and
   list them in `additional_roles`. Could also be a way to permission extensions per pipeline or per purpose. Needs a
   design session.
@@ -143,6 +141,10 @@ finishes at which time it reflects a summary about what it did.
 
 - We could probably make the default object store pretty good for trival to medium size deployments by implementing a
   CAS.
+- Deleting a pipeline, namespace, or extension removes its object rows through the DB cascade, but nothing deletes the
+  files in the store. Those files take disk space without counting toward any object size limit. Delete them along
+  with the rows, and add a sweep that removes store keys with no DB row, which also catches uploads that finished
+  right before a crash.
 
 ### Extensions
 
@@ -207,10 +209,16 @@ There are several useful things we can do with the concept of extensions:
 ### General
 
 - Let tasks set CPU and memory limits.
+- Make the server config easier for people to read: durations like `timeout = "5m"` instead of
+  `timeout_seconds = 300 # 5 mins`, the same way object store sizes are written as `"5gb"`. Parsing strings is easier
+  to get wrong than reading integers, so each field needs tests for good and bad values, and a bad value should stop
+  the server at startup.
 - Limit how big a run folder can get. Docker's local volumes can't, so a run that writes too much fills the disk Docker
   keeps its data on. It only lasts as long as the run, but a few big runs at once could still do it. Filesystem quotas
   (like XFS project quotas) or checking the folder's size while the run goes are the options.
-- Metrics via openTelemetry
+- Metrics via openTelemetry, or a Prometheus endpoint. Object store usage against `object_store.max_size` belongs
+  there, so operators can alert before uploads start failing. `GET /api/system/status` has that and the other numbers
+  an exporter would want (runs, queue, extension states, disk use), so it can build on the same queries.
 - Builds are static with musl, whose memory allocator is slow when many threads allocate at once; the test suite takes
   about 45% longer than with glibc. If the server ever feels slow under load, making mimalloc the global allocator is
   the usual fix.

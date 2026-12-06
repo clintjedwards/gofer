@@ -162,10 +162,12 @@ CREATE TABLE IF NOT EXISTS extension_registrations (
     PRIMARY KEY (extension_id)
 ) STRICT;
 
+-- Object sizes are in bytes. Uploads are checked against their sum, per pipeline and across both object tables.
 CREATE TABLE IF NOT EXISTS object_store_pipeline_keys(
     namespace_id  TEXT     NOT NULL,
     pipeline_id   TEXT     NOT NULL,
     key           TEXT     NOT NULL,
+    size          INTEGER  NOT NULL DEFAULT 0,
     created       TEXT     NOT NULL,
     FOREIGN KEY (namespace_id) REFERENCES namespaces(id) ON DELETE CASCADE,
     FOREIGN KEY (namespace_id, pipeline_id) REFERENCES pipeline_metadata(namespace_id, pipeline_id) ON DELETE CASCADE,
@@ -177,6 +179,7 @@ CREATE INDEX idx_object_pipeline_keys_created ON object_store_pipeline_keys (cre
 CREATE TABLE IF NOT EXISTS object_store_extension_keys(
     extension_id  TEXT    NOT NULL,
     key           TEXT    NOT NULL,
+    size          INTEGER NOT NULL DEFAULT 0,
     created       TEXT    NOT NULL,
     FOREIGN KEY (extension_id) REFERENCES extension_registrations(extension_id) ON DELETE CASCADE,
     PRIMARY KEY (extension_id, key)

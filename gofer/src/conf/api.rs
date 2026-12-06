@@ -1,4 +1,4 @@
-use crate::conf::ConfigType;
+use crate::conf::{ConfigType, size::SizeLimit};
 use crate::{containers, images, object_store, secret_store};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -6,6 +6,10 @@ use std::{collections::BTreeMap, path::PathBuf};
 // Adding, removing or changing a key here means updating default_api_config.toml and
 // gofer/docs/src/ref/server_configuration/configuration_reference.md too; that page is hand written.
 const DEFAULT_API_CONFIG: &str = include_str!("./default_api_config.toml");
+
+/// The secret store encryption key in default_api_config.toml. It's public, so `gofer service info` warns about any
+/// server still using it. Obviously, this needs to be kept in sync with the default.
+pub const DEFAULT_SECRET_ENCRYPTION_KEY: &str = "changemechangemechangemechangeme";
 
 #[derive(Deserialize, Default, Debug, Clone)]
 pub struct ApiConfig {
@@ -183,9 +187,13 @@ pub struct ObjectStore {
     /// The ObjectStore engine used by the backend.
     pub engine: object_store::Engine,
 
-    /// Pipeline Objects last forever but are limited in number. This is the total amount of items that can be stored
-    /// per pipeline before gofer starts deleting objects operating in a ring buffer fashion.
-    pub pipeline_object_limit: u64,
+    /// The most space all pipeline and extension objects can take up together. Uploads that would go over it are
+    /// refused. `auto` lets the engine work it out; for the filesystem engine that's 90% of the disk's total size.
+    pub max_size: SizeLimit,
+
+    /// The most space each pipeline's objects can take up. Uploads that would go over it are refused. Can't be
+    /// `auto`.
+    pub pipeline_max_size: SizeLimit,
 
     pub filesystem: Option<object_store::filesystem::Config>,
 }
@@ -216,6 +224,46 @@ mod tests {
     use super::*;
     use crate::conf::Configuration;
     use figment::Jail;
+
+    #[test]
+    #[allow(clippy::result_large_err)]
+    fn object_store_size_limits() {
+        Jail::expect_with(|jail| {
+            let config = Configuration::<ApiConfig>::load(None).unwrap();
+            assert_eq!(config.object_store.max_size, SizeLimit::Auto);
+            assert_eq!(
+                config.object_store.pipeline_max_size,
+                SizeLimit::Bytes(20_000_000_000)
+            );
+
+            jail.set_env("GOFER_WEB_OBJECT_STORE__MAX_SIZE", "2KiB");
+            jail.set_env("GOFER_WEB_OBJECT_STORE__PIPELINE_MAX_SIZE", "10b");
+            let config = Configuration::<ApiConfig>::load(None).unwrap();
+            assert_eq!(config.object_store.max_size, SizeLimit::Bytes(2048));
+            assert_eq!(config.object_store.pipeline_max_size, SizeLimit::Bytes(10));
+
+            jail.set_env("GOFER_WEB_OBJECT_STORE__PIPELINE_MAX_SIZE", "5gn");
+            assert!(Configuration::<ApiConfig>::load(None).is_err());
+
+            // Figment turns this into an integer before we see it, and it still has to be refused for having no unit.
+            jail.set_env("GOFER_WEB_OBJECT_STORE__PIPELINE_MAX_SIZE", "1024");
+            assert!(Configuration::<ApiConfig>::load(None).is_err());
+            Ok(())
+        });
+    }
+
+    #[test]
+    #[allow(clippy::result_large_err)]
+    fn default_secret_encryption_key_matches() {
+        Jail::expect_with(|_| {
+            let config = Configuration::<ApiConfig>::load(None).unwrap();
+            assert_eq!(
+                config.secret_store.sqlite.unwrap().encryption_key,
+                DEFAULT_SECRET_ENCRYPTION_KEY
+            );
+            Ok(())
+        });
+    }
 
     // Arrays of tables can be set through env vars too, which is handy for pointing an extension at a local
     // manifest without touching the config file.

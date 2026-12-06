@@ -1,4 +1,5 @@
 use crate::cli::{Cli, archive};
+use crate::conf::size::format_bytes;
 use anyhow::{Context, Result, bail};
 use bytes::BufMut;
 use clap::{Args, Subcommand};
@@ -47,9 +48,9 @@ pub enum ObjectCommands {
 
     /// Write an object into the pipeline store
     ///
-    /// The pipeline store allows storage of objects as key-values pairs that many runs might need to reference. These pipeline
-    /// level objects are kept forever until the limit of number of pipeline objects is reached(this may be different depending
-    /// on configuration). Once this limit is reached the _oldest_ object will be removed to make space for the new object.
+    /// The pipeline store allows storage of objects as key-values pairs that many runs might need to reference. These
+    /// pipeline level objects are kept until they're deleted. Each pipeline has a limit on how much space its objects
+    /// can take up, and an upload that would go over it is refused.
     ///
     /// You can store both regular text values or read in entire files using the '@' symbol and piping.
     ///
@@ -128,6 +129,9 @@ impl Cli {
                 Cell::new("key")
                     .set_alignment(CellAlignment::Center)
                     .fg(Color::Blue),
+                Cell::new("size")
+                    .set_alignment(CellAlignment::Center)
+                    .fg(Color::Blue),
                 Cell::new("created")
                     .set_alignment(CellAlignment::Center)
                     .fg(Color::Blue),
@@ -136,6 +140,7 @@ impl Cli {
         for object in objects {
             table.add_row(vec![
                 Cell::new(object.key).fg(Color::Green),
+                Cell::new(format_bytes(object.size)),
                 Cell::new(
                     self.format_time(object.created)
                         .unwrap_or("Unknown".to_string()),

@@ -1,5 +1,9 @@
 use super::permissioning::{Action, GlobalResource, Requirement};
-use crate::api::{ApiState, BUILD_COMMIT, BUILD_SEMVER, PreflightOptions, storage};
+use crate::api::{
+    ApiState, BUILD_COMMIT, BUILD_SEMVER, PreflightOptions, epoch_milli, extensions, objects,
+    storage,
+};
+use crate::conf::api::{ApiConfig, DEFAULT_SECRET_ENCRYPTION_KEY};
 use crate::http_error;
 use anyhow::Result;
 use dropshot::{HttpError, HttpResponseOk, RequestContext, TypedBody, endpoint};
@@ -119,6 +123,271 @@ pub async fn get_system_preferences(
         ignore_pipeline_run_events: system_preferences.ignore_pipeline_run_events,
     };
     Ok(HttpResponseOk(resp))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ObjectStoreUsage {
+    /// Bytes taken up by every pipeline's and extension's objects.
+    pub used_bytes: u64,
+
+    /// The most objects can take up together, in bytes. Missing when there's no limit.
+    pub limit_bytes: Option<u64>,
+
+    /// The server's `object_store.max_size` setting, which `limit_bytes` is worked out from.
+    pub max_size: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StorageUsage {
+    pub object_store: ObjectStoreUsage,
+
+    /// Bytes taken up by the images tasks and extensions run as. Pipelines and extensions share image layers, so
+    /// each layer counts once.
+    pub images_bytes: u64,
+
+    /// Size of Gofer's database file, including its write-ahead log.
+    pub database_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunCounts {
+    /// Every run Gofer has a record of.
+    pub total: u64,
+
+    pub running: u64,
+
+    /// Runs waiting for a free slot.
+    pub queued: u64,
+
+    /// The most runs that can be in progress at once across Gofer, from `api.global_run_concurrency_limit`. 0 is
+    /// unlimited.
+    pub global_limit: u64,
+
+    /// Runs that finished in the last 24 hours, by how they went.
+    pub successful_last_day: u64,
+    pub failed_last_day: u64,
+    pub cancelled_last_day: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PipelineCounts {
+    pub total: u64,
+    pub disabled: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExtensionSummary {
+    pub id: String,
+    pub state: extensions::State,
+
+    /// Why the extension is in its current state; set when it failed to start or was stopped.
+    pub state_reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GetSystemStatusResponse {
+    /// The semver version of the server.
+    pub semver: String,
+
+    /// The commit the server was built from.
+    pub commit: String,
+
+    /// When the server started, in epoch milliseconds.
+    pub started: u64,
+
+    /// Whether Gofer is starting new runs; false while `ignore_pipeline_run_events` is set in the system preferences.
+    pub accepting_runs: bool,
+
+    pub namespaces: u64,
+    pub pipelines: PipelineCounts,
+    pub runs: RunCounts,
+
+    /// User tokens that can still be used; tokens Gofer makes for runs and extensions aren't counted.
+    pub user_tokens: u64,
+
+    /// Every installed extension, sorted by id.
+    pub extensions: Vec<ExtensionSummary>,
+
+    pub storage: StorageUsage,
+
+    /// Server settings an operator probably didn't mean to leave on.
+    pub warnings: Vec<String>,
+}
+
+/// Get an overview of how Gofer is doing.
+///
+/// Meant for operators: version, uptime, runs, extension health, disk use, and settings worth a second look.
+#[endpoint(
+    method = GET,
+    path = "/api/system/status",
+    tags = ["System"],
+)]
+pub async fn get_system_status(
+    rqctx: RequestContext<Arc<ApiState>>,
+) -> Result<HttpResponseOk<GetSystemStatusResponse>, HttpError> {
+    let api_state = rqctx.context();
+    let _req_metadata = api_state
+        .preflight_check(
+            &rqctx,
+            PreflightOptions {
+                bypass_auth: false,
+                admin_only: true,
+                allow_anonymous: false,
+                requires: Requirement::Global(GlobalResource::System),
+                action: Action::Read,
+            },
+        )
+        .await?;
+
+    let mut conn = api_state.storage.read_conn().await.map_err(|e| {
+        http_error!(
+            "Could not open connection to database",
+            hyper::StatusCode::INTERNAL_SERVER_ERROR,
+            rqctx.request_id.clone(),
+            Some(e.into())
+        )
+    })?;
+
+    let used_bytes = objects::object_store_usage(&mut conn).await.map_err(|e| {
+        http_error!(
+            "Could not get object store usage from database",
+            hyper::StatusCode::INTERNAL_SERVER_ERROR,
+            rqctx.request_id.clone(),
+            Some(e.into())
+        )
+    })?;
+
+    let limit_bytes = objects::object_store_limit(api_state).await.map_err(|e| {
+        http_error!(
+            "Could not work out the object store's size limit",
+            hyper::StatusCode::INTERNAL_SERVER_ERROR,
+            rqctx.request_id.clone(),
+            Some(e.into())
+        )
+    })?;
+
+    let now = epoch_milli();
+    let counts = storage::system::get_counts(&mut conn, now, now.saturating_sub(DAY_MILLIS))
+        .await
+        .map_err(|e| {
+            http_error!(
+                "Could not get counts from database",
+                hyper::StatusCode::INTERNAL_SERVER_ERROR,
+                rqctx.request_id.clone(),
+                Some(e.into())
+            )
+        })?;
+
+    let database_bytes = database_size(&api_state.config.server.storage_path)
+        .await
+        .map_err(|e| {
+            http_error!(
+                "Could not read the size of the database",
+                hyper::StatusCode::INTERNAL_SERVER_ERROR,
+                rqctx.request_id.clone(),
+                Some(e.into())
+            )
+        })?;
+
+    let mut extensions: Vec<ExtensionSummary> = api_state
+        .extensions
+        .iter()
+        .map(|extension| ExtensionSummary {
+            id: extension.key().clone(),
+            state: extension.state.clone(),
+            state_reason: extension.state_reason.clone(),
+        })
+        .collect();
+    extensions.sort_by(|a, b| a.id.cmp(&b.id));
+
+    // Counts can't be negative, so these casts never lose anything.
+    let count = |value: i64| value.max(0) as u64;
+
+    Ok(HttpResponseOk(GetSystemStatusResponse {
+        semver: BUILD_SEMVER.to_string(),
+        commit: BUILD_COMMIT.to_string(),
+        started: api_state.started,
+        accepting_runs: !api_state
+            .ignore_pipeline_run_events
+            .load(std::sync::atomic::Ordering::Relaxed),
+        namespaces: count(counts.namespaces),
+        pipelines: PipelineCounts {
+            total: count(counts.pipelines),
+            disabled: count(counts.disabled_pipelines),
+        },
+        runs: RunCounts {
+            total: count(counts.runs),
+            running: count(counts.running_runs),
+            queued: count(counts.queued_runs),
+            global_limit: api_state.config.api.global_run_concurrency_limit,
+            successful_last_day: count(counts.successful_runs_since),
+            failed_last_day: count(counts.failed_runs_since),
+            cancelled_last_day: count(counts.cancelled_runs_since),
+        },
+        user_tokens: count(counts.user_tokens),
+        extensions,
+        storage: StorageUsage {
+            object_store: ObjectStoreUsage {
+                used_bytes,
+                limit_bytes,
+                max_size: api_state.config.object_store.max_size.to_string(),
+            },
+            images_bytes: count(counts.image_bytes),
+            database_bytes,
+        },
+        warnings: config_warnings(&api_state.config),
+    }))
+}
+
+const DAY_MILLIS: u64 = 24 * 60 * 60 * 1000;
+
+/// The database file plus the write-ahead log SQLite keeps next to it. Between checkpoints the log can grow well past
+/// the database itself, so leaving it out would undercount.
+async fn database_size(path: &str) -> std::io::Result<u64> {
+    let mut total = 0;
+
+    for file in [path.to_string(), format!("{path}-wal")] {
+        match tokio::fs::metadata(&file).await {
+            Ok(metadata) => total += metadata.len(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+
+    Ok(total)
+}
+
+/// Settings that are fine while developing but easy to carry into a real install by accident.
+fn config_warnings(config: &ApiConfig) -> Vec<String> {
+    let mut warnings = vec![];
+
+    if config.development.bypass_auth {
+        warnings.push(
+            "Authentication is off ('development.bypass_auth'); anyone who can reach Gofer can do anything".into(),
+        );
+    }
+
+    if !config.server.use_tls {
+        warnings.push(
+            "TLS is off ('server.use_tls'); make sure something in front of Gofer, like a proxy, handles it".into(),
+        );
+    } else if config.development.use_included_certs {
+        warnings.push(
+            "Gofer is serving the localhost certificates it ships with ('development.use_included_certs')".into(),
+        );
+    }
+
+    if let Some(sqlite) = &config.secret_store.sqlite
+        && sqlite.encryption_key == DEFAULT_SECRET_ENCRYPTION_KEY
+    {
+        warnings.push(
+            "Secrets are encrypted with the default key ('secret_store.sqlite.encryption_key'), which anyone can \
+             look up"
+                .into(),
+        );
+    }
+
+    warnings
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

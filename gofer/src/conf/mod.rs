@@ -1,5 +1,6 @@
 pub mod api;
 pub mod cli;
+pub mod size;
 
 use anyhow::Result;
 use figment::{

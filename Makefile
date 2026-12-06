@@ -176,6 +176,8 @@ run-hurl-tests:
 > @cd gofer
 > @export GOFER_WEB_API__LOG_LEVEL=debug
 > @export GOFER_WEB_DEVELOPMENT__BYPASS_AUTH=false
+> # objects.hurl fills a pipeline to this limit to check that uploads over it are refused.
+> @export GOFER_WEB_OBJECT_STORE__PIPELINE_MAX_SIZE=10b
 > @cargo run --bin gofer -- service start > /dev/null 2>&1 &
 
 > echo -n "Waiting for server to start responding..."

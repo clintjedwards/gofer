@@ -813,6 +813,15 @@ type ExtensionImage struct {
 // ExtensionResource Things that belong to a specific extension.
 type ExtensionResource string
 
+// ExtensionSummary defines model for ExtensionSummary.
+type ExtensionSummary struct {
+	Id    string         `json:"id"`
+	State ExtensionState `json:"state"`
+
+	// StateReason Why the extension is in its current state; set when it failed to start or was stopped.
+	StateReason string `json:"state_reason"`
+}
+
 // FieldChange defines model for FieldChange.
 type FieldChange struct {
 	Field string `json:"field"`
@@ -905,6 +914,34 @@ type GetSystemMetadataResponse struct {
 type GetSystemPreferencesResponse struct {
 	BootstrapTokenCreated   bool `json:"bootstrap_token_created"`
 	IgnorePipelineRunEvents bool `json:"ignore_pipeline_run_events"`
+}
+
+// GetSystemStatusResponse defines model for GetSystemStatusResponse.
+type GetSystemStatusResponse struct {
+	// AcceptingRuns Whether Gofer is starting new runs; false while `ignore_pipeline_run_events` is set in the system preferences.
+	AcceptingRuns bool `json:"accepting_runs"`
+
+	// Commit The commit the server was built from.
+	Commit string `json:"commit"`
+
+	// Extensions Every installed extension, sorted by id.
+	Extensions []ExtensionSummary `json:"extensions"`
+	Namespaces uint64             `json:"namespaces"`
+	Pipelines  PipelineCounts     `json:"pipelines"`
+	Runs       RunCounts          `json:"runs"`
+
+	// Semver The semver version of the server.
+	Semver string `json:"semver"`
+
+	// Started When the server started, in epoch milliseconds.
+	Started uint64       `json:"started"`
+	Storage StorageUsage `json:"storage"`
+
+	// UserTokens User tokens that can still be used; tokens Gofer makes for runs and extensions aren't counted.
+	UserTokens uint64 `json:"user_tokens"`
+
+	// Warnings Server settings an operator probably didn't mean to leave on.
+	Warnings []string `json:"warnings"`
 }
 
 // GetTaskExecutionResponse defines model for GetTaskExecutionResponse.
@@ -1322,6 +1359,21 @@ type Object struct {
 
 	// Key The identifier for the object value.
 	Key string `json:"key"`
+
+	// Size How big the object is, in bytes.
+	Size uint64 `json:"size"`
+}
+
+// ObjectStoreUsage defines model for ObjectStoreUsage.
+type ObjectStoreUsage struct {
+	// LimitBytes The most objects can take up together, in bytes. Missing when there's no limit.
+	LimitBytes *uint64 `json:"limit_bytes"`
+
+	// MaxSize The server's `object_store.max_size` setting, which `limit_bytes` is worked out from.
+	MaxSize string `json:"max_size"`
+
+	// UsedBytes Bytes taken up by every pipeline's and extension's objects.
+	UsedBytes uint64 `json:"used_bytes"`
 }
 
 // Parameter defines model for Parameter.
@@ -1379,6 +1431,12 @@ type Pipeline2 struct {
 
 	// Metadata Macro level details on the targeted pipeline.
 	Metadata Metadata `json:"metadata"`
+}
+
+// PipelineCounts defines model for PipelineCounts.
+type PipelineCounts struct {
+	Disabled uint64 `json:"disabled"`
+	Total    uint64 `json:"total"`
 }
 
 // PipelineState defines model for PipelineState.
@@ -1640,6 +1698,25 @@ type Run struct {
 	Variables []Variable `json:"variables"`
 }
 
+// RunCounts defines model for RunCounts.
+type RunCounts struct {
+	CancelledLastDay uint64 `json:"cancelled_last_day"`
+	FailedLastDay    uint64 `json:"failed_last_day"`
+
+	// GlobalLimit The most runs that can be in progress at once across Gofer, from `api.global_run_concurrency_limit`. 0 is unlimited.
+	GlobalLimit uint64 `json:"global_limit"`
+
+	// Queued Runs waiting for a free slot.
+	Queued  uint64 `json:"queued"`
+	Running uint64 `json:"running"`
+
+	// SuccessfulLastDay Runs that finished in the last 24 hours, by how they went.
+	SuccessfulLastDay uint64 `json:"successful_last_day"`
+
+	// Total Every run Gofer has a record of.
+	Total uint64 `json:"total"`
+}
+
 // Secret defines model for Secret.
 type Secret struct {
 	// Created Time in epoch milliseconds that this secret was registered.
@@ -1700,6 +1777,16 @@ type Steps struct {
 	// Keep Moves what it lists onto another base image once every step has run, leaving everything else behind.
 	Keep  *Keep  `json:"keep"`
 	Steps []Step `json:"steps"`
+}
+
+// StorageUsage defines model for StorageUsage.
+type StorageUsage struct {
+	// DatabaseBytes Size of Gofer's database file, including its write-ahead log.
+	DatabaseBytes uint64 `json:"database_bytes"`
+
+	// ImagesBytes Bytes taken up by the images tasks and extensions run as. Pipelines and extensions share image layers, so each layer counts once.
+	ImagesBytes uint64           `json:"images_bytes"`
+	ObjectStore ObjectStoreUsage `json:"object_store"`
 }
 
 // Subscription defines model for Subscription.
@@ -5537,6 +5624,9 @@ type ClientInterface interface {
 	// GetSystemMetadata request
 	GetSystemMetadata(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetSystemStatus request
+	GetSystemStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListTokens request
 	ListTokens(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -6651,6 +6741,18 @@ func (c *Client) GetSystemMetadata(ctx context.Context, reqEditors ...RequestEdi
 	return c.Client.Do(req)
 }
 
+func (c *Client) GetSystemStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetSystemStatusRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) ListTokens(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListTokensRequest(c.Server)
 	if err != nil {
@@ -6818,7 +6920,6 @@ func NewStreamEventsRequest(server string, params *StreamEventsParams) (*http.Re
 		queryValues := queryURL.Query()
 
 		if params.History != nil {
-
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "history", runtime.ParamLocationQuery, *params.History); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -6830,11 +6931,9 @@ func NewStreamEventsRequest(server string, params *StreamEventsParams) (*http.Re
 					}
 				}
 			}
-
 		}
 
 		if params.Reverse != nil {
-
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "reverse", runtime.ParamLocationQuery, *params.Reverse); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -6846,7 +6945,6 @@ func NewStreamEventsRequest(server string, params *StreamEventsParams) (*http.Re
 					}
 				}
 			}
-
 		}
 
 		queryURL.RawQuery = queryValues.Encode()
@@ -7604,7 +7702,6 @@ func NewListExtensionSubscriptionsRequest(server string, extensionId string, par
 		queryValues := queryURL.Query()
 
 		if params.IncludeDisabled != nil {
-
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "include_disabled", runtime.ParamLocationQuery, *params.IncludeDisabled); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -7616,7 +7713,6 @@ func NewListExtensionSubscriptionsRequest(server string, extensionId string, par
 					}
 				}
 			}
-
 		}
 
 		queryURL.RawQuery = queryValues.Encode()
@@ -8595,7 +8691,6 @@ func NewPutPipelineObjectRequestWithBody(server string, namespaceId string, pipe
 		queryValues := queryURL.Query()
 
 		if params.Force != nil {
-
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "force", runtime.ParamLocationQuery, *params.Force); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -8607,7 +8702,6 @@ func NewPutPipelineObjectRequestWithBody(server string, namespaceId string, pipe
 					}
 				}
 			}
-
 		}
 
 		queryURL.RawQuery = queryValues.Encode()
@@ -8660,7 +8754,6 @@ func NewListRunsRequest(server string, namespaceId string, pipelineId string, pa
 		queryValues := queryURL.Query()
 
 		if params.Limit != nil {
-
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -8672,11 +8765,9 @@ func NewListRunsRequest(server string, namespaceId string, pipelineId string, pa
 					}
 				}
 			}
-
 		}
 
 		if params.Offset != nil {
-
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "offset", runtime.ParamLocationQuery, *params.Offset); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -8688,11 +8779,9 @@ func NewListRunsRequest(server string, namespaceId string, pipelineId string, pa
 					}
 				}
 			}
-
 		}
 
 		if params.Reverse != nil {
-
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "reverse", runtime.ParamLocationQuery, *params.Reverse); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -8704,11 +8793,9 @@ func NewListRunsRequest(server string, namespaceId string, pipelineId string, pa
 					}
 				}
 			}
-
 		}
 
 		if params.Since != nil {
-
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "since", runtime.ParamLocationQuery, *params.Since); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -8720,7 +8807,6 @@ func NewListRunsRequest(server string, namespaceId string, pipelineId string, pa
 					}
 				}
 			}
-
 		}
 
 		queryURL.RawQuery = queryValues.Encode()
@@ -9239,7 +9325,6 @@ func NewGetLogsRequest(server string, namespaceId string, pipelineId string, run
 		queryValues := queryURL.Query()
 
 		if params.Tail != nil {
-
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "tail", runtime.ParamLocationQuery, *params.Tail); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -9251,7 +9336,6 @@ func NewGetLogsRequest(server string, namespaceId string, pipelineId string, run
 					}
 				}
 			}
-
 		}
 
 		queryURL.RawQuery = queryValues.Encode()
@@ -10176,6 +10260,33 @@ func NewGetSystemMetadataRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
+// NewGetSystemStatusRequest generates requests for GetSystemStatus
+func NewGetSystemStatusRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/system/status")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewListTokensRequest generates requests for ListTokens
 func NewListTokensRequest(server string) (*http.Request, error) {
 	var err error
@@ -10775,6 +10886,9 @@ type ClientWithResponsesInterface interface {
 
 	// GetSystemMetadataWithResponse request
 	GetSystemMetadataWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetSystemMetadataResp, error)
+
+	// GetSystemStatusWithResponse request
+	GetSystemStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetSystemStatusResp, error)
 
 	// ListTokensWithResponse request
 	ListTokensWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListTokensResp, error)
@@ -12561,6 +12675,30 @@ func (r GetSystemMetadataResp) StatusCode() int {
 	return 0
 }
 
+type GetSystemStatusResp struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *GetSystemStatusResponse
+	JSON4XX      *Error
+	JSON5XX      *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r GetSystemStatusResp) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetSystemStatusResp) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type ListTokensResp struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -13567,6 +13705,15 @@ func (c *ClientWithResponses) GetSystemMetadataWithResponse(ctx context.Context,
 		return nil, err
 	}
 	return ParseGetSystemMetadataResp(rsp)
+}
+
+// GetSystemStatusWithResponse request returning *GetSystemStatusResp
+func (c *ClientWithResponses) GetSystemStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetSystemStatusResp, error) {
+	rsp, err := c.GetSystemStatus(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetSystemStatusResp(rsp)
 }
 
 // ListTokensWithResponse request returning *ListTokensResp
@@ -16435,6 +16582,46 @@ func ParseGetSystemMetadataResp(rsp *http.Response) (*GetSystemMetadataResp, err
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest GetSystemMetadataResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode/100 == 4:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON4XX = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode/100 == 5:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON5XX = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetSystemStatusResp parses an HTTP response from a GetSystemStatusWithResponse call
+func ParseGetSystemStatusResp(rsp *http.Response) (*GetSystemStatusResp, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetSystemStatusResp{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest GetSystemStatusResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

@@ -74,6 +74,7 @@ HTTP 200
 [Asserts]
 jsonpath "$.objects" count == 1
 jsonpath "$.objects[0].key" == "greeting"
+jsonpath "$.objects[0].size" == 5
 
 # Writing over an existing object needs 'force'.
 POST http://localhost:8080/api/namespaces/default/pipelines/objects/objects/greeting
@@ -94,6 +95,35 @@ Authorization: Bearer {{secret}}
 HTTP 200
 [Asserts]
 body == "goodbye"
+
+# The test server caps each pipeline at 10 bytes. Replacing "hello" with "goodbye" above only counted the 2 bytes it
+# grew by, but a new 4 byte object would take the pipeline to 11, so it's refused.
+POST http://localhost:8080/api/namespaces/default/pipelines/objects/objects/second
+gofer-api-version: v0
+Authorization: Bearer {{secret}}
+`abcd`
+HTTP 413
+[Asserts]
+jsonpath "$.message" contains "is using 7 B of its 10 B object limit"
+
+# The refused upload left nothing behind.
+GET http://localhost:8080/api/namespaces/default/pipelines/objects/objects
+gofer-api-version: v0
+Authorization: Bearer {{secret}}
+HTTP 200
+[Asserts]
+jsonpath "$.objects" count == 1
+jsonpath "$.objects[0].size" == 7
+
+# Operators can see how much space objects take up.
+GET http://localhost:8080/api/system/status
+gofer-api-version: v0
+Authorization: Bearer {{secret}}
+HTTP 200
+[Asserts]
+jsonpath "$.storage.object_store.used_bytes" >= 7
+jsonpath "$.storage.object_store.max_size" == "auto"
+jsonpath "$.storage.object_store.limit_bytes" > 0
 
 # Keys are limited to alphanumerics, underscores, dots, and hyphens.
 POST http://localhost:8080/api/namespaces/default/pipelines/objects/objects/bad!key
