@@ -49,22 +49,17 @@
     only to admins since `GET /api/system` is admin only; non-admins need some way to see it too.
   * Document it in the server configuration docs as the way to stop new work before an upgrade.
 * Allow a parallelism mode where when parallelism is at it's max the oldest run, if still running gets, cancelled.
-  * Also make it so that the github extension can do this as well, if a new run for a branch gets kicked off, if there
-    is already a run for that branch, cancel the ongoing one and trigger a new one.
-* Transition dropshot to use the new trait api. Which will eliminate the circular dependency on openapi files.
 * Canaried deployments feature.
 * Make run execution survive failures. Today one failed call to Docker ends the run, and running containers anywhere
   but local Docker would make those failures more common.
   * In monitor_task_execution, calls to Docker to check on container status are expected to succeed. If one fails the
     whole thing is aborted. It should retry with backoff and only give up after a while.
-  * The recover_run function needs to account for the fact that sometimes the event_ids mentioned within runs might
+  * The recover_runs function needs to account for the fact that sometimes the event_ids mentioned within runs might
     not exist anymore. It should also not return any errors but instead log them and move on, trying its best
     despite any failures.
 
 # Small things I'll probably never get around to.
 
-* Change the poll interval for pruneing events to be based on the number of events processed rather than just a standard
-  static prune time. Maybe we can just make it a big LRU.
 * Events can be lost when the single sqlite write connection is busy. `EventBus::publish` only broadcasts an event after
   it's saved, and saving waits on the same write connection everything else uses. If that wait passes sqlx's 30 second
   acquire timeout the event is logged and dropped, and a dropped `CompletedTaskExecution` leaves its run stuck in
@@ -73,55 +68,36 @@
 * Stop holding the sqlite write connection across slow work. There's only one, so anything slow done while holding it
   stalls every write in Gofer, event publishing included. For example `launch_new_run` keeps its `BEGIN IMMEDIATE`
   transaction open across `secret_store.put`. Worth going through the other `write_conn()` callers for the same thing.
-* Dropshot has implemented a trait API which would speed up compliation times and overall lead to more maintainable
-code. Right now it doesn't quite work due to the main api trait being too large. (We'd have to write all the handlers
-in one very large file or split them up). https://github.com/oxidecomputer/dropshot/issues/1069 should fix this.
+* Dropshot has implemented a trait API which would speed up compliation times, get rid of the circular dependency on
+  the openapi files, and overall lead to more maintainable code. Right now it doesn't quite work due to the main api
+  trait being too large. (We'd have to write all the handlers in one very large file or split them up).
+  https://github.com/oxidecomputer/dropshot/issues/1069 should fix this.
 * Extension `registry_auth` hasn't been tested against a real private registry yet.
 * Write/Design a way to clean up expired tokens after long enough.
-* Check that our websockets stuff makes sense we use joinset, make sure we're returning errors to the main thread and
-bubbling them up properly.
-* If Gofer ever runs containers on more than one machine, note which machine each task ran on.
-* If Gofer ever runs containers on more than one machine, a run's tasks have to run on the same one, since they share
-  the run folder. Tekton does this for tasks that share a workspace, with what it calls an affinity assistant. The cost
-  is that a run can only use one machine, and if that machine dies the run's files go with it.
-* Pass back custom errors via the API so that consumers can understand what has happened.
 * Pagination...everywhere.
-* The CLI should have a feature where you can start a pipeline and follow all logs and status updates
-from that pipeline in one place. Maybe this is a watch feature where each task reports the task 5 log lines until it
-finishes at which time it reflects a summary about what it did.
-* When using the SDK to build a pipeline, that pipeline should print to stdout the json that will be collected
-
-# The floor: Stuff I put things I probably should do but haven't prioritized/sorted yet.
-
-### Built images
-
-- `gofer up` inside a Gofer task. Tasks that are only a base image already work there, since they don't need Docker.
-  The rest need a BuildKit to talk to, like a remote one that `gofer up` reaches over the network instead of starting
-  its own container.
-- Copying files in without Docker. A layer that adds `/app/file` also decides what `/app` itself is, so doing it
-  safely means reading the base's own folders first: their owners, modes, and symlinks like `/bin` to `/usr/bin`.
-- ARM and mixed platforms. Images are always linux/amd64 today. A platform override per task would cover ARM servers,
+* Give `gofer run start --wait` its own exit codes, so a script can tell why it stopped: the run failed or was
+  cancelled (2), the CLI itself failed (1, as everything is today), `--timeout` passed (3), or Ctrl-C (130). Today
+  all of those exit with 1 and only the error message tells them apart.
+* ARM and mixed platforms. Images are always linux/amd64 today. A platform override per task would cover ARM servers,
   and if Gofer becomes distributed, each machine might need its own.
-- Identity tokens for tasks that are only a base image. Those are downloaded with oci-client, which can only trade a
+* Identity tokens for tasks that are only a base image. Those are downloaded with oci-client, which can only trade a
   username and password for a registry token, so a login that's an identity token (some registries hand these out in
   place of a password) only works for tasks built with BuildKit.
-- Replacing Docker. The server only needs to load images and run containers, and the CLI only needs a BuildKit, so
-  neither has to be Docker forever.
-- Image cleanup can delete a blob that was just uploaded. `remove_unless_newer` in `images.rs` checks a file's time
+* Image cleanup can delete a blob that was just uploaded. `remove_unless_newer` in `images.rs` checks a file's time
   and then deletes it, and an upload can rename a fresh copy into place between the two. The upload still gets a 204,
   and registering fails until the next `gofer up` uploads the blob again. Renaming the file aside, checking its time
   and `is_used` again, and only then deleting it would close the gap.
-- Loading a task's image into Docker shares `docker.timeout_seconds` (300s by default) with every other Docker call,
+* Loading a task's image into Docker shares `docker.timeout_seconds` (300s by default) with every other Docker call,
   and Docker only answers `/images/load` once it has read the whole image. So a big image on a slow disk can fail its
   task. Loads could get a client with a much longer timeout of their own, or none.
-- Upload blobs in parallel. `gofer up` sends them one at a time, which is slow when a pipeline's first upload is a
+* Upload blobs in parallel. `gofer up` sends them one at a time, which is slow when a pipeline's first upload is a
   few large layers.
 
 ### SecretStore
 
 - It would be cool to get at least one other secret store implementation like Vault.
-  - For an extension like vault we manage the read and write in the same way we would for bolt. So vault gives us a
-    prefix path and we essentially just used that prefix path to store secrets.
+  - Vault would give us a prefix path and we'd store secrets under it, managing reads and writes the same way the
+    sqlite store does.
 - The Github extension's installation token lasts an hour, and it's made when the webhook arrives. A run that waits
   in the queue for longer, or a task that starts more than an hour in, gets an expired token. Fixing that properly
   would mean Gofer asking the extension for a fresh value when each task starts, instead of the extension handing
@@ -215,16 +191,13 @@ There are several useful things we can do with the concept of extensions:
 - Builds are static with musl, whose memory allocator is slow when many threads allocate at once; the test suite takes
   about 45% longer than with glibc. If the server ever feels slow under load, making mimalloc the global allocator is
   the usual fix.
-- Improve Logging:
-  - We should change extensions(and probably main?) over to use slog instead so we can get consistent logging patterns
-    from extensions.
-  - We need to refactor logging for some routes to build on top of each other so that they we automatically get things
-    like namespace, pipeline.
+- Refactor logging for some routes to build on top of each other so that we automatically get things like namespace,
+  pipeline.
 
 ### Rough spots in design
 
 - It currently runs as a singleton, not distributed. There are a lot of things to figure out here for a full distributed
-  system.
+  system. What does a world look like where you can have 3 gofer servers in different regions all handling tasks?
 - The umbrella for this tool is large. There is a reason Jenkins still leads, the plugin ecosystem needs significant
   time to catch up to its large ecosystem and then to do it properly would require non-insignificant maintenance.
 
@@ -234,7 +207,7 @@ There are several useful things we can do with the concept of extensions:
   past this is to sign up from a differnet IP. That way you can try it out, but you can't just run your own crypto shit
   on it.
 - Once the timeout is up we simply log the IP and prevent that user from making any more requests.
-- We might be able to get this for free in some golang ratelimiting libraries, we'd have to have the user sign up in
+- We might be able to get this for free in some ratelimiting libraries, we'd have to have the user sign up in
   some way first in order to prevent people from abusing. We can ratelimit routes that need to be always public per IP.
 - How do we secure the running of containers? We can do somethings like preventing root user for the container:
   https://firecracker-microvm.github.io/
@@ -243,27 +216,10 @@ There are several useful things we can do with the concept of extensions:
 
 - Server configuration reference should have one more field on whether it is required or not.
 - Extension documentation:
-  - Extensions now have two required functions, extension installations and extension runs
-    - Run is the service, Install runs a small program meant to help with installation.
   - How to test extensions
   - How to work with extensions locally
-  - Explanation of the SDK on writing extensions
 - Add a section where we create a new extension using a extension that has already been created. as the example for new
   extensions in the docs
-- Secrets explanation. Why is there global secrets and pipelines secrets? Whats the difference.
-  - Global secrets can only be set by administrators
-- Write a small RFC for Gofer. Why were the decisions made the way they were, what was the purpose of the project, etc
-  etc.
-  - We are forgoing having cli spit out Json due to gofer having an API, the cli is meant for humans and shouldn't be
-    used by programs.
-- Write copius notes on commontasks and extensions layout. The difference between user passed config and system passed
-  config. And suggest a way to collect those.
-  - Gofer passes them one set of env vars from the gofer system itself
-    These are prefixed with `gofer_extension_system_{var}`
-  - Gofer then passes them another set of env vars from the admin that was set up through registration.
-    These are prefixed with `gofer_extension_config_{var}`
-  - Gofer then passes them another set of env vars from the user's own config.
-    These are prefixed with `gofer_extension_param_{var}`
 - Write better documentation on how to spin Gofer up locally so you can test out your pipeline.
 - Add documentation for new token namespaces
 - Document extension system env vars

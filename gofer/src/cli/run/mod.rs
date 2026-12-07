@@ -1,4 +1,6 @@
 mod debug;
+mod view;
+mod wait;
 
 pub(crate) use debug::{phase_duration_text, phase_durations, phase_text};
 
@@ -87,6 +89,16 @@ pub enum RunCommands {
         /// Start the run even if today is one of the pipeline's skip dates.
         #[arg(short, long)]
         force: bool,
+
+        /// Wait for the run to finish, showing each task as it starts and ends. On a terminal, each running task's
+        /// newest log line is shown under it. If the run doesn't succeed, prints what went wrong (like `gofer run
+        /// debug`) and exits with 1. Ctrl-C only stops the waiting; the run keeps going.
+        #[arg(short, long)]
+        wait: bool,
+
+        /// Stop waiting after this long, like `10m` or `1h30m`, and exit with 1. The run keeps going.
+        #[arg(long, value_name = "DURATION", value_parser = humantime::parse_duration, requires = "wait")]
+        timeout: Option<std::time::Duration>,
     },
 
     /// Cancel a run.
@@ -129,6 +141,8 @@ impl Cli {
                 variable,
                 secret_variable,
                 force,
+                wait,
+                timeout,
             } => {
                 self.run_start(
                     command.namespace,
@@ -136,6 +150,7 @@ impl Cli {
                     variable,
                     secret_variable,
                     force,
+                    wait.then_some(Wait { timeout }),
                 )
                 .await
             }
@@ -148,6 +163,11 @@ impl Cli {
             }
         }
     }
+}
+
+/// Asks `run_start` to wait for the run to finish. See `gofer run start --wait`.
+pub(crate) struct Wait {
+    pub timeout: Option<std::time::Duration>,
 }
 
 /// The first line of `run get` and `run debug`, so both commands start out looking the same.
@@ -426,6 +446,7 @@ impl Cli {
         variables: Vec<String>,
         secret_variables: Vec<String>,
         force: bool,
+        wait: Option<Wait>,
     ) -> Result<()> {
         let namespace = match namespace_id {
             Some(namespace) => namespace,
@@ -485,6 +506,14 @@ impl Cli {
                 .map(|reason| reason.description.as_str())
                 .unwrap_or("Unknown reason");
 
+            // Whoever's waiting wanted the run's result, and there won't be one.
+            if wait.is_some() {
+                bail!(
+                    "Run #{} was skipped: {reason}. Use --force to start it anyway",
+                    response.run.run_id
+                );
+            }
+
             println!(
                 "Run {} was skipped: {}",
                 format!("#{}", response.run.run_id).blue(),
@@ -498,6 +527,13 @@ impl Cli {
             "Started new run {}",
             format!("#{}", response.run.run_id).blue()
         );
+
+        if let Some(wait) = wait {
+            return self
+                .run_wait(&namespace, pipeline_id, response.run.run_id, wait.timeout)
+                .await;
+        }
+
         println!(
             "{}",
             format!(

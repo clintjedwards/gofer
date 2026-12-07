@@ -49,6 +49,14 @@ pub enum PipelineCommands {
         /// Start the run even if today is one of the pipeline's skip dates.
         #[arg(short, long)]
         force: bool,
+
+        /// Wait for the run to finish and exit with 1 if it doesn't succeed; see `gofer run start --help`.
+        #[arg(short, long)]
+        wait: bool,
+
+        /// Stop waiting after this long, like `10m`; see `gofer run start --help`.
+        #[arg(long, value_name = "DURATION", value_parser = humantime::parse_duration, requires = "wait")]
+        timeout: Option<std::time::Duration>,
     },
 
     /// Turn a disabled pipeline back on.
@@ -208,9 +216,18 @@ impl Cli {
                 variable,
                 secret_variable,
                 force,
+                wait,
+                timeout,
             } => {
-                self.run_start(command.namespace, &id, variable, secret_variable, force)
-                    .await
+                self.run_start(
+                    command.namespace,
+                    &id,
+                    variable,
+                    secret_variable,
+                    force,
+                    wait.then_some(crate::cli::run::Wait { timeout }),
+                )
+                .await
             }
             PipelineCommands::Enable { id } => self.pipeline_enable(command.namespace, &id).await,
             PipelineCommands::Disable {

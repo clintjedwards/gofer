@@ -342,9 +342,12 @@ pub(super) fn problem_rank(task: &TaskExecution) -> u8 {
 /// Sorts tasks in the order they ran. Tasks that never started go last, ordered by how deep they sit in the
 /// dependency chain so a skipped task always comes after the skipped task it was waiting on.
 pub(super) fn sort_by_run_order(task_executions: &mut [TaskExecution]) {
-    let deps: HashMap<&str, &HashMap<String, RequiredParentStatus>> = task_executions
+    let deps: HashMap<&str, Vec<&str>> = task_executions
         .iter()
-        .map(|task| (task.task_id.as_str(), &task.task.depends_on))
+        .map(|task| {
+            let parents = task.task.depends_on.keys().map(String::as_str).collect();
+            (task.task_id.as_str(), parents)
+        })
         .collect();
 
     let depths: HashMap<String, usize> = task_executions
@@ -367,10 +370,11 @@ pub(super) fn sort_by_run_order(task_executions: &mut [TaskExecution]) {
     });
 }
 
-/// How many levels of dependencies sit above a task. `limit` keeps a malformed cycle from looping forever.
-fn dependency_depth(
+/// How many levels of dependencies sit above a task, given each task's parents. `limit` keeps a malformed cycle from
+/// looping forever.
+pub(super) fn dependency_depth(
     task_id: &str,
-    deps: &HashMap<&str, &HashMap<String, RequiredParentStatus>>,
+    deps: &HashMap<&str, Vec<&str>>,
     limit: usize,
 ) -> usize {
     if limit == 0 {
@@ -379,7 +383,7 @@ fn dependency_depth(
 
     deps.get(task_id)
         .into_iter()
-        .flat_map(|parents| parents.keys())
+        .flatten()
         .map(|parent| 1 + dependency_depth(parent, deps, limit - 1))
         .max()
         .unwrap_or(0)
@@ -593,7 +597,7 @@ enum Segment {
 }
 
 /// A short offset from the start of the run, like "48s", "1m52s", or "1h05m".
-fn offset(millis: u64) -> String {
+pub(super) fn offset(millis: u64) -> String {
     let secs = millis / 1000;
     match secs {
         0..60 => format!("{secs}s"),

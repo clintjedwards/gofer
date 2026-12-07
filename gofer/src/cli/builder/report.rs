@@ -42,7 +42,7 @@ fn for_people() -> Vec<Format> {
 }
 
 /// The same spinner polyfmt uses, so the lines look like the rest of the output. The last one is shown when it stops.
-const TICKS: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", " "];
+pub const TICKS: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", " "];
 
 /// Shows how each build is going. Builds are numbered by their place in the labels they were created with, and every
 /// method takes `&self` so builds running at the same time can share one.

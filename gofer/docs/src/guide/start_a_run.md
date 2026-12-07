@@ -8,6 +8,16 @@ Now that we've set up Gofer, defined our pipeline, and registered it we're ready
 gofer pipeline run simple
 ```
 
+To stay with the run until it's done, add `--wait`:
+
+```bash
+gofer pipeline run simple --wait
+```
+
+It shows each task as it starts and finishes, along with the newest line of output from the ones running. If the
+run doesn't succeed it prints what went wrong and exits with 1, so it also works in scripts. Ctrl-C only stops the
+waiting; the run keeps going.
+
 ## What happens now?
 
 When you start a run Gofer will start all your tasks according to their dependencies, each one as a container on your
