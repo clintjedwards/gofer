@@ -1,8 +1,4 @@
-# Large Projects on the docket
-
-Nothing right now.
-
-# Small things I want to keep track of that I definitely need to do.
+# Backlog
 
 * Let extension manifests declare the additional roles an extension needs, instead of operators having to know and
   list them in `additional_roles`. Could also be a way to permission extensions per pipeline or per purpose. Needs a
