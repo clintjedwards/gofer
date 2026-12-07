@@ -57,9 +57,10 @@ pub enum ExtensionCommands {
     ///
     /// The block lists every setting the extension takes along with its documentation. Settings that hold secrets
     /// point at a global secret, and the command to create that secret is printed alongside.
-    ///
-    /// Ex. gofer extension manifest interval
-    /// Ex. gofer extension manifest https://example.com/my_extension/manifest.toml
+    #[command(after_help = crate::cli::examples(&[
+        "gofer extension manifest interval",
+        "gofer extension manifest https://example.com/my_extension/manifest.toml",
+    ]))]
     Manifest {
         /// The name of one of the extensions that come with Gofer (cron, interval, github), whose manifest is read
         /// from your Gofer server, or an https URL or local path to any other extension's manifest.

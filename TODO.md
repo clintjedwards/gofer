@@ -7,9 +7,6 @@ Nothing right now.
 * Let extension manifests declare the additional roles an extension needs, instead of operators having to know and
   list them in `additional_roles`. Could also be a way to permission extensions per pipeline or per purpose. Needs a
   design session.
-* Most of the API's 404s are made with dropshot's `HttpError::for_not_found`, which keeps its message internal, so
-  users only ever see "Not Found" instead of what wasn't found. `for_client_error(None, NOT_FOUND, message)` shows the
-  message; `api/extension_images.rs` does that.
 * Build the provided extensions against the in-repo Go SDK with a `replace` directive, like examplePipelines already
   does. Right now a breaking SDK change means pushing main, then running `go get ...@main` in each extension and
   committing again before the release can be tagged. With `replace` it's one commit. Things to fix or accept if we do:

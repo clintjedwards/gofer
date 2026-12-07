@@ -36,10 +36,10 @@ pub enum ImageCommands {
     ///
     /// A name and tag is fixed once it's stored. To upgrade an extension, store it under a new tag, point its manifest
     /// at that, and run `gofer extension reload`.
-    #[command(after_help = r#"Examples:
-  gofer extension image push slack:1.2.0 --from ghcr.io/example/slack:1.2.0
-  gofer extension image push slack:1.2.0 --dockerfile ./Dockerfile
-"#)]
+    #[command(after_help = crate::cli::examples(&[
+        "gofer extension image push slack:1.2.0 --from ghcr.io/example/slack:1.2.0",
+        "gofer extension image push slack:1.2.0 --dockerfile ./Dockerfile",
+    ]))]
     Push {
         /// The name and tag to store it as, like slack:1.2.0. A manifest names it as gofer://slack:1.2.0.
         image: String,

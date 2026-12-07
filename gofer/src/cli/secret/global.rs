@@ -19,6 +19,7 @@ pub enum GlobalSecretCommands {
 
     /// Read a secret from the global secret store.
     Get {
+        /// The secret's key.
         key: String,
 
         /// Include secret in plaintext.
@@ -37,17 +38,22 @@ pub enum GlobalSecretCommands {
     ///
     /// By default, omitting the namespace allows it to match ALL namespaces.
     ///
-    /// For example an environment that uses prefixes to separate minor teams within an organization might look something
-    /// like this: "ops-teama", "ops-teamb".
+    /// For example an environment that uses prefixes to separate minor teams within an organization might look
+    /// something like this: "ops-teama", "ops-teamb".
     ///
-    /// In this case a global secret can be assigned to a specific team by just using the flag '-n "ops-teama"'. In the case
-    /// that you had a global secret that need to be shared amongst all ops teams you could simply write a namespace filter
-    /// that has a prefix like so '-n "ops-.*"'.
+    /// In this case a global secret can be assigned to a specific team by just using the flag '-n "ops-teama"'. In the
+    /// case that you had a global secret that need to be shared amongst all ops teams you could simply write a
+    /// namespace filter that has a prefix like so '-n "ops-.*"'.
+    #[command(after_help = crate::cli::examples(&[
+        "gofer secret global put mysecret",
+        "gofer secret global put mysecret < secret.txt",
+        r#"gofer secret global put mysecret -n "ops-.*""#,
+    ]))]
     Put {
+        /// The key to store the secret under. Up to 128 letters, numbers, underscores, dots, and hyphens.
         key: String,
 
         /// Plain text value. Leave it out (or pass '@') to read from stdin or be prompted.
-        /// ex. gofer secret global put mysecret < secret.txt
         secret: Option<String>,
 
         /// List of namespaces allowed to access this secret. Accepts regexes.

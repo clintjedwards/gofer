@@ -28,6 +28,8 @@ pub enum PipelineSecretCommands {
     Get {
         /// Pipeline identifier.
         pipeline_id: String,
+
+        /// The secret's key.
         key: String,
 
         /// Include secret in plaintext.
@@ -39,13 +41,18 @@ pub enum PipelineSecretCommands {
     ///
     /// Leave out the secret to be prompted for it, which keeps it out of your shell history. You can also pipe in
     /// a value or a whole file. Trailing newlines are trimmed.
+    #[command(after_help = crate::cli::examples(&[
+        "gofer secret pipeline put my-pipeline mysecret",
+        "gofer secret pipeline put my-pipeline mysecret < secret.txt",
+    ]))]
     Put {
         /// Pipeline identifier.
         pipeline_id: String,
+
+        /// The key to store the secret under. Up to 128 letters, numbers, underscores, dots, and hyphens.
         key: String,
 
         /// Plain text value. Leave it out (or pass '@') to read from stdin or be prompted.
-        /// ex. gofer secret pipeline put my-pipeline mysecret < secret.txt
         secret: Option<String>,
 
         /// Replace value if it exists.

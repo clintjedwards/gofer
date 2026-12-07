@@ -18,7 +18,10 @@ pub struct EventSubcommands {
 #[derive(Debug, Subcommand, Clone)]
 pub enum EventCommands {
     /// Get a specific event by id.
-    Get { id: String },
+    Get {
+        /// Event Identifier.
+        id: String,
+    },
 
     /// List all events.
     List {

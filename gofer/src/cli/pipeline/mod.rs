@@ -51,7 +51,7 @@ pub enum PipelineCommands {
         force: bool,
     },
 
-    /// Move a pipeline from a disabled state to a enabled.
+    /// Turn a disabled pipeline back on.
     Enable {
         /// Pipeline Identifier.
         id: String,
@@ -59,18 +59,19 @@ pub enum PipelineCommands {
 
     /// Stop a pipeline from being able to run.
     ///
-    /// Runs that are already going finish normally; runs still waiting in the queue are cancelled. By default the pipeline
-    /// stays disabled until 'gofer pipeline enable'. Use '--for' or '--until' to have it turn itself back on.
+    /// Runs that are already going finish normally; runs still waiting in the queue are cancelled. By default the
+    /// pipeline stays disabled until 'gofer pipeline enable'. Use '--for' or '--until' to have it turn itself back on.
     ///
     /// Disabling a pipeline that's already disabled replaces when it turns back on.
-    ///
-    /// ex. gofer pipeline disable simple --for 7d
-    /// ex. gofer pipeline disable simple --until 2026-12-01
+    #[command(after_help = crate::cli::examples(&[
+        "gofer pipeline disable simple --for 7d",
+        "gofer pipeline disable simple --until 2026-12-01",
+    ]))]
     Disable {
         /// Pipeline Identifier.
         id: String,
 
-        /// How long to disable the pipeline for. ex. 12h, 7d, "1d 6h"
+        /// How long to disable the pipeline for, like 12h, 7d, or "1d 6h".
         #[arg(long = "for", value_name = "DURATION", value_parser = humantime::parse_duration, conflicts_with = "until")]
         duration: Option<std::time::Duration>,
 
@@ -87,18 +88,22 @@ pub enum PipelineCommands {
 
     /// Subscribe a pipeline to an extension.
     ///
-    /// Extensions extend the functionality of your pipeline, allowing it to do many things like automatically run based on
-    /// some event or post to Slack. To take advantage of this first your pipeline has to "subscribe" to a particular extension.
+    /// Extensions extend the functionality of your pipeline, allowing it to do many things like automatically run based
+    /// on some event or post to Slack. To take advantage of this first your pipeline has to "subscribe" to a particular
+    /// extension.
     ///
     /// You can find the current extensions your Gofer instance supports by using the 'gofer extension list' command.
     ///
-    /// Usually extensions will require some type of configuration for each pipeline subscribed. You can pass this configuration
-    /// by using the '--setting' flag. You can find a list of the settings for your extension needs by reading the documentation.
+    /// Usually extensions will require some type of configuration for each pipeline subscribed. You can pass this
+    /// configuration by using the '--setting' flag. You can find the settings your extension needs by reading its
+    /// documentation.
     ///
-    /// For example, the "interval" extension requires the subscribing pipeline to specify which time interval it would like to
-    ///  be run on. The setting is called "every". So one might subscribe to the interval extension like so:
-    ///
-    /// ex. gofer pipeline subscribe simple interval every-5-minutes -s every="5m"
+    /// For example, the "interval" extension requires the subscribing pipeline to specify which time interval it would
+    /// like to be run on. The setting is called "every", so subscribing to run every five minutes looks like the
+    /// example below.
+    #[command(after_help = crate::cli::examples(&[
+        r#"gofer pipeline subscribe simple interval every-5-minutes -s every="5m""#,
+    ]))]
     Subscribe {
         /// Pipeline Identifier.
         id: String,
@@ -129,8 +134,9 @@ pub enum PipelineCommands {
     /// Stop a subscription from triggering runs, without removing it.
     ///
     /// The subscription and its settings are kept, so 'gofer pipeline enable-subscription' turns it back on as it was.
-    ///
-    /// ex. gofer pipeline disable-subscription simple interval every-5-minutes
+    #[command(after_help = crate::cli::examples(&[
+        "gofer pipeline disable-subscription simple interval every-5-minutes",
+    ]))]
     DisableSubscription {
         /// Pipeline Identifier.
         id: String,

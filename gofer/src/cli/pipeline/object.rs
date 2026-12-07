@@ -19,7 +19,7 @@ pub struct ObjectSubcommands {
     pub namespace: Option<String>,
 
     /// Pipeline Identifier. Gofer sets GOFER_PIPELINE_ID inside every task.
-    #[clap(long, global = true, env = "GOFER_PIPELINE_ID")]
+    #[clap(long, global = true, env = "GOFER_PIPELINE_ID", hide_env_values = true)]
     pub pipeline: Option<String>,
 }
 
@@ -28,13 +28,14 @@ pub enum ObjectCommands {
     /// List all objects from the pipeline specific store.
     List,
 
-    /// Read an object from the pipeline store
-    #[command(after_help = r#"Examples:
-  gofer pipeline object get test --pipeline simple > /tmp/gofer_test
-  gofer pipeline object get test --stringify
-  gofer pipeline object get cache --extract ./node_modules
-"#)]
+    /// Read an object from the pipeline store.
+    #[command(after_help = crate::cli::examples(&[
+        "gofer pipeline object get test --pipeline simple > /tmp/gofer_test",
+        "gofer pipeline object get test --stringify",
+        "gofer pipeline object get cache --extract ./node_modules",
+    ]))]
     Get {
+        /// The object's key.
         key: String,
 
         /// Attempt to print the object as a utf-8 string.
@@ -46,7 +47,7 @@ pub enum ObjectCommands {
         extract: Option<PathBuf>,
     },
 
-    /// Write an object into the pipeline store
+    /// Write an object into the pipeline store.
     ///
     /// The pipeline store allows storage of objects as key-values pairs that many runs might need to reference. These
     /// pipeline level objects are kept until they're deleted. Each pipeline has a limit on how much space its objects
@@ -55,12 +56,13 @@ pub enum ObjectCommands {
     /// You can store both regular text values or read in entire files using the '@' symbol and piping.
     ///
     /// If the path is a directory it's uploaded as a gzipped tarball; use `get --extract` to unpack it.
-    #[command(after_help = r#"Examples:
-  gofer pipeline object put test ~/.bin/gofer --pipeline simple
-  gofer pipeline object put cache ./node_modules --force
-  echo "hello" | gofer pipeline object put test @
-"#)]
+    #[command(after_help = crate::cli::examples(&[
+        "gofer pipeline object put test ~/.bin/gofer --pipeline simple",
+        "gofer pipeline object put cache ./node_modules --force",
+        r#"echo "hello" | gofer pipeline object put test @"#,
+    ]))]
     Put {
+        /// The key to store the object under. Up to 128 letters, numbers, underscores, dots, and hyphens.
         key: String,
 
         /// Path to the object file or directory. Use an @ character to pass object via stdin instead.
@@ -72,7 +74,10 @@ pub enum ObjectCommands {
     },
 
     /// Remove a pipeline object.
-    Delete { key: String },
+    Delete {
+        /// The object's key.
+        key: String,
+    },
 }
 
 impl Cli {

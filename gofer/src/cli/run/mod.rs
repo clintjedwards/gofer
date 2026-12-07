@@ -88,6 +88,8 @@ pub enum RunCommands {
         #[arg(short, long)]
         force: bool,
     },
+
+    /// Cancel a run.
     Cancel {
         /// Pipeline Identifier.
         pipeline_id: String,

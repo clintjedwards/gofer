@@ -21,7 +21,10 @@ use crate::conf::{
 use anyhow::{Context, Result};
 use chrono::{LocalResult, TimeZone, Utc};
 use chrono_humanize::HumanTime;
-use clap::{Parser, Subcommand};
+use clap::{
+    Parser, Subcommand,
+    builder::styling::{AnsiColor, Effects, Styles},
+};
 use colored::Colorize;
 use polyfmt::{finish, println};
 use reqwest::{Client, header};
@@ -32,44 +35,72 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+/// Colors for help output. These are the ones cargo uses, so the help reads like most other Rust CLIs. Clap drops
+/// them when output isn't a terminal or NO_COLOR is set.
+const HELP_STYLES: Styles = Styles::styled()
+    .header(AnsiColor::Green.on_default().effects(Effects::BOLD))
+    .usage(AnsiColor::Green.on_default().effects(Effects::BOLD))
+    .literal(AnsiColor::Cyan.on_default().effects(Effects::BOLD))
+    .placeholder(AnsiColor::Cyan.on_default())
+    .error(AnsiColor::Red.on_default().effects(Effects::BOLD))
+    .valid(AnsiColor::Cyan.on_default().effects(Effects::BOLD))
+    .invalid(AnsiColor::Yellow.on_default().effects(Effects::BOLD));
+
+/// Builds a titled section to put after a command's help, styled like clap's own "Usage:" and "Options:" headings.
+///
+/// Clap joins the lines of a doc comment into one paragraph, so anything laid out line by line, like a list of
+/// commands or a sample file, has to go here instead. Indent each line of `body`; when clap wraps a long line to fit
+/// the terminal it keeps that line's indent.
+fn help_section(title: &str, body: &str) -> String {
+    let header = HELP_STYLES.get_header();
+    format!("{header}{title}:{header:#}\n{body}")
+}
+
+/// An "Examples:" section of commands, one per line.
+fn examples(commands: &[&str]) -> String {
+    let body: Vec<String> = commands
+        .iter()
+        .map(|command| format!("  {command}"))
+        .collect();
+    help_section("Examples", &body.join("\n"))
+}
+
+/// The configuration section of `gofer --help`.
+fn config_help() -> String {
+    help_section(
+        "Configuration",
+        "  Settings are loaded from defaults, then a config file, then environment variables. Settings from later \
+         sources replace the same settings from earlier ones.
+
+  The CLI reads the first config file it finds out of ~/.gofer.toml and ~/.config/gofer.toml:
+
+    api_base_url = \"https://gofer.example.com\"
+    token = \"mysupersecrettoken\"
+    namespace = \"default\"
+
+  Any key in the file can also be set as an environment variable by upper casing it and adding a GOFER_ prefix. \
+         These are the same as the file above:
+
+    GOFER_API_BASE_URL=https://gofer.example.com
+    GOFER_TOKEN=mysupersecrettoken
+    GOFER_NAMESPACE=default
+
+  Every option is listed at https://gofer.clintjedwards.com/docs/cli/configuration.html",
+    )
+}
+
 /// Gofer is a distributed, continuous thing do-er.
 ///
-/// It uses a similar model to [concourse](https://concourse-ci.org/), leveraging the docker container as a key
-/// mechanism to run short-lived workloads. The benefits of this is simplicity. No foreign agents, no cluster setup,
-/// just run containers.
+/// It uses a similar model to Concourse (https://concourse-ci.org), using Docker containers to run short-lived
+/// workloads. The benefit of this is simplicity. No foreign agents, no cluster setup, just run containers.
 ///
-/// For longer, more complete documentation visit: https://gofer.clintjedwards.com/docs
-///
-/// ## Configuration
-/// Settings are loaded from defaults, then a configuration file, then environment variables. Settings from later
-/// sources replace the same settings from earlier ones.
-///
-/// ### Config file
-///
-/// Gofer reads the first configuration file it finds out of: [~/.gofer.toml, ~/.config/gofer.toml]
-///
-/// ```toml
-/// api_base_url = 'https://gofer.example.com'
-/// token = 'mysupersecrettoken'
-/// namespace = 'default'
-/// ```
-///
-/// ### Env vars
-///
-/// Every config file key can also be set as an environment variable by upper casing it and adding a 'GOFER_' prefix.
-/// For example, the file above is the same as:
-///
-/// GOFER_API_BASE_URL = https://gofer.example.com
-///
-/// GOFER_TOKEN = mysupersecrettoken
-///
-/// GOFER_NAMESPACE = default
-///
-/// The full list of options is at https://gofer.clintjedwards.com/docs/cli/configuration.html
+/// Full documentation is at https://gofer.clintjedwards.com/docs
 #[derive(Debug, Parser, Clone)]
 #[command(name = "gofer")]
 #[command(bin_name = "gofer")]
 #[command(version)]
+#[command(styles = HELP_STYLES)]
+#[command(after_long_help = config_help())]
 struct Args {
     #[command(subcommand)]
     command: Commands,
@@ -81,10 +112,10 @@ enum Commands {
     ///
     /// If pipeline does not exist this will create a new one.
     ///
-    /// Requires a pipeline configuration file. You can find documentation on how to
-    /// create/manage your pipeline configuration file
-    /// [here](https://gofer.clintjedwards.com/docs/ref/pipeline_configuration/index.html).
+    /// Requires a pipeline configuration file. Documentation on how to write one is at
+    /// https://gofer.clintjedwards.com/docs/ref/pipeline_configuration/index.html
     Up {
+        /// Path to the pipeline configuration file.
         path: std::path::PathBuf,
 
         /// Namespace Identifier.
@@ -107,14 +138,14 @@ enum Commands {
         rebuild: bool,
     },
 
-    /// Lookup pipeline specific information.
+    /// Look up pipeline specific information.
     ///
     /// Shortcut for commands like `pipeline get` or `run list`. Use `+` to
     /// differentiate between getting a specific item and listing the next tier of items.
-    ///
-    /// Ex. `gofer fetch my-pipeline`: Will return details for "my-pipeline"i
-    ///
-    /// Ex. `gofer fetch my-pipeline +`: Will return a list of all runs for "my-pipeline"
+    #[command(after_help = examples(&[
+        "gofer fetch my-pipeline      # details for my-pipeline",
+        "gofer fetch my-pipeline +    # all runs for my-pipeline",
+    ]))]
     Fetch {
         /// Namespace Identifier.
         #[arg(long)]
@@ -221,8 +252,7 @@ enum Commands {
     ///
     /// With no arguments this opens the front page. Pass a pipeline to open its page, or a pipeline and run to open
     /// that run's details page.
-    ///
-    /// Ex. `gofer web dag 3`
+    #[command(after_help = examples(&["gofer web dag 3"]))]
     Web {
         /// Pipeline Identifier.
         pipeline_id: Option<String>,

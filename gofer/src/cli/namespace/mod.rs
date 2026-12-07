@@ -26,9 +26,7 @@ pub enum NamespaceCommands {
     Create {
         /// Namespace Identifier.
         ///
-        /// Must be:
-        /// * 32 > characters < 3
-        /// * Only alphanumeric characters or hyphens
+        /// Must be 3 to 32 characters long, using only letters, numbers, and hyphens.
         id: String,
 
         /// Humanized name for the namespace.
@@ -39,6 +37,8 @@ pub enum NamespaceCommands {
         /// A short description about the namespace.
         description: String,
     },
+
+    /// Update a namespace's name or description.
     Update {
         /// Namespace Identifier.
         id: String,

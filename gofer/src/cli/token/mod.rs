@@ -39,6 +39,7 @@ pub enum TokenCommands {
         #[arg(short, long, default_value = "0")]
         expiry: u64,
 
+        /// Extra information to keep with the token, as KEY=VALUE. Can be repeated.
         #[arg(short, long)]
         metadata: Vec<String>,
     },

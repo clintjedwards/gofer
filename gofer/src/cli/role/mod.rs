@@ -30,23 +30,21 @@ pub enum RoleCommands {
     /// Create a new role.
     ///
     /// Grants are read from a JSON file if one is given, otherwise you will be prompted for them.
-    ///
-    /// Example grants file:
-    ///
-    /// {
-    ///   "namespaces": [
-    ///     { "namespace": "devops.*", "resources": ["pipelines", "runs"], "actions": ["read", "write"] }
-    ///   ],
-    ///   "global": [
-    ///     { "resources": ["events"], "actions": ["read"] }
-    ///   ]
-    /// }
+    #[command(after_long_help = crate::cli::help_section(
+        "Example grants file",
+        r#"  {
+    "namespaces": [
+      { "namespace": "devops.*", "resources": ["pipelines", "runs"], "actions": ["read", "write"] }
+    ],
+    "global": [
+      { "resources": ["events"], "actions": ["read"] }
+    ]
+  }"#,
+    ))]
     Create {
         /// Role Identifier.
         ///
-        /// Must be:
-        /// * 32 > characters < 3
-        /// * Only alphanumeric characters or hyphens
+        /// Must be 3 to 32 characters long, using only letters, numbers, and hyphens.
         id: String,
 
         /// A short description about the role.
