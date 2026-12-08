@@ -3453,6 +3453,34 @@
         }
       }
     },
+    "/api/system/runs": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "List the runs in progress across all of Gofer.",
+        "description": "Meant for operators, like `gofer service drain` waiting for runs to finish before Gofer is stopped.",
+        "operationId": "list_active_runs",
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListActiveRunsResponse"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/system/status": {
       "get": {
         "tags": [
@@ -4768,6 +4796,10 @@
       "GetSystemMetadataResponse": {
         "type": "object",
         "properties": {
+          "accepting_runs": {
+            "description": "Whether Gofer is starting new runs. While it isn't, new runs are refused and queued ones wait.",
+            "type": "boolean"
+          },
           "commit": {
             "description": "The commit of the current build.",
             "type": "string"
@@ -4778,6 +4810,7 @@
           }
         },
         "required": [
+          "accepting_runs",
           "commit",
           "semver"
         ]
@@ -5625,6 +5658,28 @@
             ],
             "additionalProperties": false
           }
+        ]
+      },
+      "ListActiveRunsResponse": {
+        "type": "object",
+        "properties": {
+          "queued": {
+            "description": "Runs waiting in the queue.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "running": {
+            "description": "Every run in progress across all namespaces and pipelines.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Run"
+            }
+          }
+        },
+        "required": [
+          "queued",
+          "running"
         ]
       },
       "ListDeploymentsResponse": {

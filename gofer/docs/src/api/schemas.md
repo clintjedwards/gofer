@@ -345,6 +345,7 @@ A string, one of:
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
+| `accepting_runs` | boolean | yes | Whether Gofer is starting new runs. While it isn't, new runs are refused and queued ones wait. |
 | `commit` | string | yes | The commit of the current build. |
 | `semver` | string | yes | The semver version of the current build. |
 
@@ -459,6 +460,13 @@ One of the variants below. Variants without a payload are sent as a plain string
 | `pipeline_extension_subscription_unregistered` | `extension_id`: string<br>`namespace_id`: string<br>`pipeline_id`: string<br>`subscription_id`: string |  |
 | `created_role` | `role_id`: string |  |
 | `deleted_role` | `role_id`: string |  |
+
+## ListActiveRunsResponse
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `queued` | integer | yes | Runs waiting in the queue. |
+| `running` | array of [Run](#run) | yes | Every run in progress across all namespaces and pipelines. |
 
 ## ListDeploymentsResponse
 

@@ -1,6 +1,18 @@
 GET http://localhost:8080/api/system/metadata
 gofer-api-version: v0
 HTTP 200
+[Asserts]
+jsonpath "$.accepting_runs" == true
+
+# Other tests start runs alongside this one, so only the shape is checked. Draining isn't tested here since it would
+# hold up their runs.
+GET http://localhost:8080/api/system/runs
+gofer-api-version: v0
+Authorization: Bearer {{secret}}
+HTTP 200
+[Asserts]
+jsonpath "$.running" isCollection
+jsonpath "$.queued" >= 0
 
 # An update with nothing in it succeeds without changing anything.
 PATCH http://localhost:8080/api/system

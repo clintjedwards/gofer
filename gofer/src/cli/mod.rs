@@ -411,7 +411,6 @@ impl Cli {
         // someone runs this and the local half is still worth seeing.
         let metadata = self.client.get_system_metadata().await;
         let token = self.client.whoami().await;
-        let preferences = self.client.get_system_preferences().await;
 
         const TEMPLATE: &str = r#"
   {{ vertical_line }} Server version {{ server_version }}
@@ -436,7 +435,12 @@ impl Cli {
 
         let cli_version = env!("BUILD_SEMVER");
 
-        let reachable = metadata.is_ok();
+        // None when the server couldn't be reached.
+        let accepting_runs = metadata
+            .as_ref()
+            .ok()
+            .map(|metadata| metadata.accepting_runs);
+
         let server_version = match metadata {
             Ok(metadata) => {
                 let metadata = metadata.into_inner();
@@ -560,19 +564,10 @@ impl Cli {
         context.insert("token", &token);
         context.insert("settings", &settings);
 
-        // The preferences route is admin only, so for everyone else we can't tell whether runs are being accepted.
-        let run_status = match (reachable, preferences) {
-            (false, _) => "unknown".dimmed().to_string(),
-            (true, Ok(preferences)) if preferences.ignore_pipeline_run_events => {
-                "not accepting new runs".red().to_string()
-            }
-            (true, Ok(_)) => "accepting new runs".green().to_string(),
-            (true, Err(e)) if e.status() == Some(reqwest::StatusCode::FORBIDDEN) => {
-                "run status visible to admins only".dimmed().to_string()
-            }
-            (true, Err(e)) => format!("run status unknown; {}", api_error_message(e))
-                .dimmed()
-                .to_string(),
+        let run_status = match accepting_runs {
+            Some(true) => "accepting new runs".green().to_string(),
+            Some(false) => "not accepting new runs".red().to_string(),
+            None => "unknown".dimmed().to_string(),
         };
 
         let content = tera.render("main", &context)?;

@@ -7,6 +7,7 @@ Routes focused on meta-information for the Gofer service
 | <span class="api-method api-method-get">GET</span> | [`/api/system`](#get-system-parameters) |
 | <span class="api-method api-method-patch">PATCH</span> | [`/api/system`](#update-system-parameters) |
 | <span class="api-method api-method-get">GET</span> | [`/api/system/metadata`](#describe-current-system-meta-information) |
+| <span class="api-method api-method-get">GET</span> | [`/api/system/runs`](#list-the-runs-in-progress-across-all-of-gofer) |
 | <span class="api-method api-method-get">GET</span> | [`/api/system/status`](#get-an-overview-of-how-gofer-is-doing) |
 
 ---
@@ -54,6 +55,23 @@ Return a number of internal metadata about the Gofer service itself.
 | Status | Body | Description |
 | ------ | ---- | ----------- |
 | `200` | [GetSystemMetadataResponse](./schemas.md#getsystemmetadataresponse) | successful operation |
+| `4XX` | [Error](./schemas.md#error) | Error |
+| `5XX` | [Error](./schemas.md#error) | Error |
+
+
+---
+
+## List the runs in progress across all of Gofer
+
+<div class="api-endpoint"><span class="api-method api-method-get">GET</span><code>/api/system/runs</code></div>
+
+Meant for operators, like `gofer service drain` waiting for runs to finish before Gofer is stopped.
+
+**Responses**
+
+| Status | Body | Description |
+| ------ | ---- | ----------- |
+| `200` | [ListActiveRunsResponse](./schemas.md#listactiverunsresponse) | successful operation |
 | `4XX` | [Error](./schemas.md#error) | Error |
 | `5XX` | [Error](./schemas.md#error) | Error |
 

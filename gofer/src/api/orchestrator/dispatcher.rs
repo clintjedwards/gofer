@@ -106,19 +106,25 @@ pub async fn complete_queued_run(
 
 /// Starts every queued run that has a free slot. Only the dispatcher calls this, one call at a time.
 pub(super) async fn dispatch_queued_runs(api_state: &Arc<ApiState>) -> Result<()> {
-    // Pausing run events holds queued runs too, so the switch can quiet Gofer down before maintenance.
+    let mut conn = api_state
+        .storage
+        .write_conn()
+        .await
+        .context("Could not open connection to database")?;
+
+    // Draining Gofer holds queued runs too, so it can quiet down before maintenance.
+    //
+    // This is checked only once we hold the write connection, and draining sets the flag while holding it too. Say
+    // we checked first instead: the dispatcher sees the flag off and waits for the connection, an admin drains Gofer
+    // meanwhile, and `gofer service drain` sees no running runs and says it's safe to stop. Then the dispatcher gets
+    // the connection and starts a run anyway. With the check here, either this pass finished before the drain was
+    // saved, so any run it started shows up as running, or it sees the flag on and starts nothing.
     if api_state
         .ignore_pipeline_run_events
         .load(atomic::Ordering::SeqCst)
     {
         return Ok(());
     }
-
-    let mut conn = api_state
-        .storage
-        .write_conn()
-        .await
-        .context("Could not open connection to database")?;
 
     let queued = storage::runs::list_queued(&mut conn)
         .await

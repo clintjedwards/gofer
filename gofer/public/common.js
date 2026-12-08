@@ -291,6 +291,19 @@ async function consumeLoginCode() {
   document.getElementById("site-header").after(notice);
 }
 
+// Without this, runs that won't start look a lot like Gofer being broken. It can't be dismissed, since it stays true
+// until Gofer accepts runs again.
+function showNotAcceptingRunsNotice() {
+  const notice = document.createElement("div");
+  notice.className = "mx-auto mt-4 max-w-6xl px-6";
+  notice.innerHTML = `<div class="space-y-2 rounded-md border border-yellow-300 dark:border-yellow-800 bg-yellow-50 dark:bg-yellow-950/40 px-4 py-3 text-sm text-yellow-900 dark:text-yellow-100">
+      <p>Gofer isn't accepting new runs right now. Queued runs will start once it is.</p>
+      <p class="text-xs">Admins can turn runs back on with:</p>
+      ${commandBlock("gofer service undrain")}
+    </div>`;
+  document.getElementById("site-header").after(notice);
+}
+
 // Draws the shared top bar into <header id="site-header">, wires up the theme and account controls, and resolves
 // once we know who's signed in. `onSessionChange` runs after a sign in or sign out so the page can reload data.
 async function setupHeader({ active = "", onSessionChange = () => {} } = {}) {
@@ -377,6 +390,9 @@ async function setupHeader({ active = "", onSessionChange = () => {} } = {}) {
   apiFetch("/api/system/metadata").then((resp) => {
     if (resp.ok && resp.data) {
       document.getElementById("version").textContent = "v" + resp.data.semver;
+      if (resp.data.accepting_runs === false) {
+        showNotAcceptingRunsNotice();
+      }
     }
   });
 

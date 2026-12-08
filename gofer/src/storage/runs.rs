@@ -175,6 +175,16 @@ pub async fn list_queued(conn: &mut SqliteConnection) -> Result<Vec<QueuedRun>, 
         .await
 }
 
+/// How many runs are waiting in the queue across Gofer.
+pub async fn count_queued(conn: &mut SqliteConnection) -> Result<i64, StorageError> {
+    let sql = "SELECT COUNT(*) FROM runs WHERE state = 'pending';";
+
+    sqlx::query_scalar::<_, i64>(sql)
+        .fetch_one(conn)
+        .map_err(|e| map_sqlx_error(e, sql))
+        .await
+}
+
 #[derive(Clone, Debug, Default, FromRow)]
 pub struct RunningCount {
     pub namespace_id: String,
@@ -697,6 +707,19 @@ mod tests {
         );
         assert_eq!(queued[0].pipeline_state, "some_state");
         assert_eq!(queued[0].pipeline_disabled_until, "0");
+    }
+
+    #[tokio::test]
+    async fn test_count_queued_runs() {
+        let (_harness, mut conn) = setup().await.expect("Failed to set up DB");
+        insert_pending(&mut conn, 4, "1000").await;
+        insert_pending(&mut conn, 5, "1001").await;
+
+        let queued = count_queued(&mut conn)
+            .await
+            .expect("Failed to count queued runs");
+
+        assert_eq!(queued, 2, "Should only count pending runs");
     }
 
     #[tokio::test]

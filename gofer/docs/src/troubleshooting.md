@@ -35,6 +35,11 @@ usually a large image running for the first time on that Docker.
 If the run itself took a while to begin, it was probably queued behind the pipeline's parallelism limit; the run's
 start time shows how long it waited.
 
+### Runs won't start
+
+`gofer context` and the web UI both show when Gofer isn't accepting new runs, for instance while an admin has drained
+it before an upgrade. Queued runs wait until it is again.
+
 ## Debugging builds
 
 When `gofer up` can't build a task's image, it shows why, the last lines the failing step printed, and where the full

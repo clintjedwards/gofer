@@ -1,6 +1,6 @@
 use super::permissioning::{Action, GlobalResource, Requirement};
 use crate::api::{
-    ApiState, BUILD_COMMIT, BUILD_SEMVER, PreflightOptions, epoch_milli, extensions, objects,
+    ApiState, BUILD_COMMIT, BUILD_SEMVER, PreflightOptions, epoch_milli, extensions, objects, runs,
     storage,
 };
 use crate::conf::api::{ApiConfig, DEFAULT_SECRET_ENCRYPTION_KEY};
@@ -10,6 +10,7 @@ use dropshot::{HttpError, HttpResponseOk, RequestContext, TypedBody, endpoint};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use tracing::info;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GetSystemMetadataResponse {
@@ -18,6 +19,9 @@ pub struct GetSystemMetadataResponse {
 
     /// The semver version of the current build.
     pub semver: String,
+
+    /// Whether Gofer is starting new runs. While it isn't, new runs are refused and queued ones wait.
+    pub accepting_runs: bool,
 }
 
 /// Describe current system meta-information.
@@ -48,6 +52,9 @@ pub async fn get_system_metadata(
     let resp = GetSystemMetadataResponse {
         commit: BUILD_COMMIT.to_string(),
         semver: BUILD_SEMVER.to_string(),
+        accepting_runs: !api_state
+            .ignore_pipeline_run_events
+            .load(std::sync::atomic::Ordering::Relaxed),
     };
     Ok(HttpResponseOk(resp))
 }
@@ -391,6 +398,99 @@ fn config_warnings(config: &ApiConfig) -> Vec<String> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListActiveRunsResponse {
+    /// Every run in progress across all namespaces and pipelines.
+    pub running: Vec<runs::Run>,
+
+    /// Runs waiting in the queue.
+    pub queued: u64,
+}
+
+/// List the runs in progress across all of Gofer.
+///
+/// Meant for operators, like `gofer service drain` waiting for runs to finish before Gofer is stopped.
+#[endpoint(
+    method = GET,
+    path = "/api/system/runs",
+    tags = ["System"],
+)]
+pub async fn list_active_runs(
+    rqctx: RequestContext<Arc<ApiState>>,
+) -> Result<HttpResponseOk<ListActiveRunsResponse>, HttpError> {
+    let api_state = rqctx.context();
+    let _req_metadata = api_state
+        .preflight_check(
+            &rqctx,
+            PreflightOptions {
+                bypass_auth: false,
+                admin_only: true,
+                allow_anonymous: false,
+                requires: Requirement::Global(GlobalResource::System),
+                action: Action::Read,
+            },
+        )
+        .await?;
+
+    let mut conn = api_state.storage.read_conn().await.map_err(|e| {
+        http_error!(
+            "Could not open connection to database",
+            hyper::StatusCode::INTERNAL_SERVER_ERROR,
+            rqctx.request_id.clone(),
+            Some(e.into())
+        )
+    })?;
+
+    let mut stored_runs = vec![];
+    let page_size = 100;
+    loop {
+        let page = storage::runs::list_running(&mut conn, stored_runs.len() as i64, page_size)
+            .await
+            .map_err(|e| {
+                http_error!(
+                    "Could not list running runs from database",
+                    hyper::StatusCode::INTERNAL_SERVER_ERROR,
+                    rqctx.request_id.clone(),
+                    Some(e.into())
+                )
+            })?;
+
+        let last_page = (page.len() as i64) < page_size;
+        stored_runs.extend(page);
+
+        if last_page {
+            break;
+        }
+    }
+
+    let mut running = vec![];
+    for stored_run in stored_runs {
+        let run = runs::Run::try_from(stored_run).map_err(|e| {
+            http_error!(
+                "Could not parse run from database",
+                hyper::StatusCode::INTERNAL_SERVER_ERROR,
+                rqctx.request_id.clone(),
+                Some(e.into())
+            )
+        })?;
+        running.push(run);
+    }
+
+    let queued = storage::runs::count_queued(&mut conn).await.map_err(|e| {
+        http_error!(
+            "Could not count queued runs from database",
+            hyper::StatusCode::INTERNAL_SERVER_ERROR,
+            rqctx.request_id.clone(),
+            Some(e.into())
+        )
+    })?;
+
+    Ok(HttpResponseOk(ListActiveRunsResponse {
+        running,
+        queued: queued.max(0) as u64,
+    }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UpdateSystemPreferencesRequest {
     pub ignore_pipeline_run_events: Option<bool>,
 }
@@ -458,16 +558,28 @@ pub async fn update_system_preferences(
         }
     };
 
+    // This is set while we still hold the write connection; the dispatcher's comment on its own check explains why.
     if let Some(value) = body.ignore_pipeline_run_events {
-        api_state
+        let was = api_state
             .ignore_pipeline_run_events
-            .swap(value, std::sync::atomic::Ordering::Relaxed);
+            .swap(value, std::sync::atomic::Ordering::SeqCst);
 
-        // Queued runs were held while runs were paused, so they can start now.
+        if value && !was {
+            info!(
+                "Gofer drained; new runs are refused and queued runs are held until it's undrained"
+            );
+        }
+
+        // Queued runs were held while Gofer was drained, so they can start now.
         if !value {
+            if was {
+                info!("Gofer undrained; accepting new runs and starting queued ones");
+            }
             api_state.orchestrator.notify_dispatcher();
         }
     }
+
+    drop(conn);
 
     Ok(HttpResponseOk(UpdateSystemPreferencesResponse {}))
 }

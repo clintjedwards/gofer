@@ -143,6 +143,22 @@ to have a token stop working after a while.
 When communicating with Gofer through the CLI you can set the token to be automatically passed per request in
 [one of many ways.](../../cli/configuration.md)
 
+## Upgrading or restarting
+
+Gofer picks unfinished runs back up when it restarts, launching again any tasks that hadn't finished. To let runs
+finish first instead, drain Gofer before stopping it:
+
+```bash
+gofer service drain
+```
+
+It stops Gofer from accepting new runs, then waits until the running ones finish. Once it says nothing is running,
+it's safe to stop Gofer. Gofer stays drained through the restart, so undrain it once the upgrade is done:
+
+```bash
+gofer service undrain
+```
+
 <style>
 .box {
     padding: 10px 15px;

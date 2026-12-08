@@ -903,6 +903,9 @@ type GetSubscriptionResponse struct {
 
 // GetSystemMetadataResponse defines model for GetSystemMetadataResponse.
 type GetSystemMetadataResponse struct {
+	// AcceptingRuns Whether Gofer is starting new runs. While it isn't, new runs are refused and queued ones wait.
+	AcceptingRuns bool `json:"accepting_runs"`
+
 	// Commit The commit of the current build.
 	Commit string `json:"commit"`
 
@@ -1189,6 +1192,15 @@ type Kind21 struct {
 	DeletedRole struct {
 		RoleId string `json:"role_id"`
 	} `json:"deleted_role"`
+}
+
+// ListActiveRunsResponse defines model for ListActiveRunsResponse.
+type ListActiveRunsResponse struct {
+	// Queued Runs waiting in the queue.
+	Queued uint64 `json:"queued"`
+
+	// Running Every run in progress across all namespaces and pipelines.
+	Running []Run `json:"running"`
 }
 
 // ListDeploymentsResponse defines model for ListDeploymentsResponse.
@@ -5624,6 +5636,9 @@ type ClientInterface interface {
 	// GetSystemMetadata request
 	GetSystemMetadata(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListActiveRuns request
+	ListActiveRuns(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetSystemStatus request
 	GetSystemStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -6731,6 +6746,18 @@ func (c *Client) UpdateSystemPreferences(ctx context.Context, body UpdateSystemP
 
 func (c *Client) GetSystemMetadata(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetSystemMetadataRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListActiveRuns(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListActiveRunsRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -10260,6 +10287,33 @@ func NewGetSystemMetadataRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
+// NewListActiveRunsRequest generates requests for ListActiveRuns
+func NewListActiveRunsRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/system/runs")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetSystemStatusRequest generates requests for GetSystemStatus
 func NewGetSystemStatusRequest(server string) (*http.Request, error) {
 	var err error
@@ -10886,6 +10940,9 @@ type ClientWithResponsesInterface interface {
 
 	// GetSystemMetadataWithResponse request
 	GetSystemMetadataWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetSystemMetadataResp, error)
+
+	// ListActiveRunsWithResponse request
+	ListActiveRunsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListActiveRunsResp, error)
 
 	// GetSystemStatusWithResponse request
 	GetSystemStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetSystemStatusResp, error)
@@ -12675,6 +12732,30 @@ func (r GetSystemMetadataResp) StatusCode() int {
 	return 0
 }
 
+type ListActiveRunsResp struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ListActiveRunsResponse
+	JSON4XX      *Error
+	JSON5XX      *Error
+}
+
+// Status returns HTTPResponse.Status
+func (r ListActiveRunsResp) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListActiveRunsResp) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type GetSystemStatusResp struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -13705,6 +13786,15 @@ func (c *ClientWithResponses) GetSystemMetadataWithResponse(ctx context.Context,
 		return nil, err
 	}
 	return ParseGetSystemMetadataResp(rsp)
+}
+
+// ListActiveRunsWithResponse request returning *ListActiveRunsResp
+func (c *ClientWithResponses) ListActiveRunsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListActiveRunsResp, error) {
+	rsp, err := c.ListActiveRuns(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListActiveRunsResp(rsp)
 }
 
 // GetSystemStatusWithResponse request returning *GetSystemStatusResp
@@ -16582,6 +16672,46 @@ func ParseGetSystemMetadataResp(rsp *http.Response) (*GetSystemMetadataResp, err
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest GetSystemMetadataResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode/100 == 4:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON4XX = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode/100 == 5:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON5XX = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListActiveRunsResp parses an HTTP response from a ListActiveRunsWithResponse call
+func ParseListActiveRunsResp(rsp *http.Response) (*ListActiveRunsResp, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListActiveRunsResp{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ListActiveRunsResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

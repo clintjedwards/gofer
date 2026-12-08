@@ -786,7 +786,7 @@ pub async fn start_run(
         Err(err) => match err {
             OrchestratorError::PipelineRunIgnored => {
                 return Err(http_error!(
-                    "Runs for this pipeline are currently paused",
+                    "Gofer isn't accepting new runs right now; try again later",
                     hyper::StatusCode::SERVICE_UNAVAILABLE,
                     rqctx.request_id,
                     Some(err.into())

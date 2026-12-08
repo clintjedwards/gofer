@@ -1,3 +1,5 @@
+mod drain;
+
 use super::{api_error_message, colorize_status_text_comfy, format_duration, rail, rail_table};
 use crate::{api::start_web_services, cli::Cli, conf::size::format_bytes};
 use anyhow::{Result, anyhow};
@@ -27,6 +29,24 @@ pub enum ServiceCommands {
     /// Shows the server's version and uptime, its runs, counts of what it holds, how its extensions are doing, how
     /// much disk it uses, and settings that probably shouldn't be on outside development.
     Info,
+
+    /// Stop Gofer from starting new runs, then wait until it's safe to stop. Only accessible to admins.
+    ///
+    /// Use this before an upgrade or restart. New runs are refused and queued runs are held, then this waits for the
+    /// running ones to finish, printing their progress as it goes. Ctrl-C only stops the waiting; Gofer stays
+    /// drained. It exits with an error unless it saw every run finish.
+    ///
+    /// Gofer stays drained through a restart, so run 'gofer service undrain' once it's back up.
+    Drain {
+        /// Drain Gofer and return straight away, without waiting for running runs to finish.
+        #[arg(long)]
+        no_wait: bool,
+    },
+
+    /// Let Gofer accept runs again after 'gofer service drain'. Only accessible to admins.
+    ///
+    /// Queued runs that were held while Gofer was drained start straight away, as slots free up.
+    Undrain,
 }
 
 impl Cli {
@@ -35,6 +55,8 @@ impl Cli {
         match cmds {
             ServiceCommands::Start { config } => start_web_services(config).await,
             ServiceCommands::Info => self.service_info().await,
+            ServiceCommands::Drain { no_wait } => self.service_drain(no_wait).await,
+            ServiceCommands::Undrain => self.service_undrain().await,
         }
     }
 

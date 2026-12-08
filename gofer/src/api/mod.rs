@@ -359,6 +359,15 @@ async fn init_api(
         ),
     };
 
+    // Draining is saved in the database so it survives the restart it's usually for. That also means Gofer comes back
+    // up refusing runs until someone remembers to undrain it, so say so where an operator will look.
+    if ignore_pipeline_runs.load(atomic::Ordering::SeqCst) {
+        warn!(
+            "Gofer is drained; it won't accept new runs or start queued ones until an admin runs \
+             'gofer service undrain'"
+        );
+    }
+
     let api_state = Arc::new(ApiState::new(
         conf.clone(),
         config_path,
@@ -774,6 +783,9 @@ fn register_routes(api: &mut ApiDescription<Arc<ApiState>>) {
 
     /* /api/system/status */
     api.register(system::get_system_status).unwrap();
+
+    /* /api/system/runs */
+    api.register(system::list_active_runs).unwrap();
 
     /* /api/system/metadata */
     api.register(system::get_system_metadata).unwrap();
