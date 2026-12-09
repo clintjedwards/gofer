@@ -265,6 +265,12 @@ pub struct Pipeline {
     /// 0 defaults to whatever the global Gofer setting is.
     pub parallelism: i64,
 
+    /// When the pipeline is at its parallelism limit, a new run cancels the oldest one instead of waiting for it, so
+    /// only the newest runs are kept. Needs `parallelism` set. Defaults to false so configs built with older SDKs
+    /// still parse.
+    #[serde(default)]
+    pub cancel_oldest_runs: bool,
+
     /// Other pipelines whose runs may start runs of this one, as `namespace/pipeline` patterns. Each half is a regex
     /// that has to match the whole id, so `team-a-.*/.*` allows every pipeline in namespaces starting with `team-a-`.
     /// Defaults to empty so configs built with older SDKs still parse.
@@ -289,6 +295,7 @@ impl Pipeline {
             name: name.to_string(),
             description: None,
             parallelism: 0,
+            cancel_oldest_runs: false,
             allow_runs_from: Vec::new(),
             skip_dates: Vec::new(),
             tasks: Vec::new(),
@@ -309,6 +316,16 @@ impl Pipeline {
                 argument: "parallelism".into(),
                 value: self.parallelism.to_string(),
                 description: "cannot be negative; use 0 for the server's default".into(),
+            });
+        }
+
+        // Leaving it at 0 would mean runs only get cancelled once the server's per-pipeline limit is hit, which is
+        // high and can change under the pipeline. Asking for a limit makes it clear how many runs are kept.
+        if self.cancel_oldest_runs && self.parallelism == 0 {
+            problems.push(ConfigError::InvalidArgument {
+                argument: "cancel_oldest_runs".into(),
+                value: "true".into(),
+                description: "needs parallelism set to how many runs to keep".into(),
             });
         }
 
@@ -373,6 +390,16 @@ impl Pipeline {
 
     pub fn parallelism(mut self, parallelism: i64) -> Self {
         self.parallelism = parallelism;
+        self
+    }
+
+    /// When the pipeline is at its `parallelism` limit, a new run cancels the oldest one instead of waiting for it to
+    /// finish. Runs still waiting their turn count too, so the pipeline only ever keeps its newest runs. This suits
+    /// pipelines where only the latest run matters, like deploying whatever was pushed last.
+    ///
+    /// Needs `parallelism` set, since that's how many runs are kept.
+    pub fn cancel_oldest_runs(mut self, cancel_oldest_runs: bool) -> Self {
+        self.cancel_oldest_runs = cancel_oldest_runs;
         self
     }
 
@@ -1152,6 +1179,23 @@ mod tests {
 
         // Bad id, negative parallelism, bad task id, empty image, unknown status, bad variable, missing dependency.
         assert_eq!(problems.len(), 7, "{problems:#?}");
+    }
+
+    #[test]
+    fn cancel_oldest_runs_needs_parallelism() {
+        let result = Pipeline::new("simple", "")
+            .cancel_oldest_runs(true)
+            .validate();
+        assert!(
+            matches!(&result, Err(ConfigError::Invalid(problems)) if problems.len() == 1),
+            "{result:?}"
+        );
+
+        Pipeline::new("simple", "")
+            .parallelism(1)
+            .cancel_oldest_runs(true)
+            .validate()
+            .expect("a limit to keep should be valid");
     }
 
     #[test]

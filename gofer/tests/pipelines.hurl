@@ -230,6 +230,26 @@ jsonpath "$.message" contains "skip_dates: '13/01'"
 jsonpath "$.message" contains "skip_dates: '12/25:someday'"
 jsonpath "$.message" not contains "skip_dates: '12/25';"
 
+# Cancelling the oldest runs needs a limit that says how many runs to keep.
+POST http://localhost:8080/api/namespaces/default/pipelines/broken/configs
+gofer-api-version: v0
+Content-Type: application/json
+Authorization: Bearer {{secret}}
+{
+  "config": {
+    "id": "broken",
+    "name": "Broken",
+    "parallelism": 0,
+    "cancel_oldest_runs": true,
+    "tasks": [
+        {"id": "task-a", "build": {"steps": {"base": "alpine:3.22", "steps": [], "keep": null}}, "depends_on": {}, "variables": {}, "inject_api_token": false}
+    ]
+  }
+}
+HTTP 400
+[Asserts]
+jsonpath "$.message" contains "cancel_oldest_runs"
+
 # A task needs an image, which `gofer up` builds before it registers a config.
 POST http://localhost:8080/api/namespaces/default/pipelines/no-image/configs
 gofer-api-version: v0

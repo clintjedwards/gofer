@@ -25,30 +25,12 @@
   extension decide what to do with them. That covers webhook driven extensions like github. Time based extensions
   (cron, interval) are harder since there's nothing for Gofer to store; they'd need their own way to notice and
   handle what they missed while down.
-* Allow a parallelism mode where when parallelism is at it's max the oldest run, if still running gets, cancelled.
 * Canaried deployments feature.
-* Make run execution survive failures. Today one failed call to Docker ends the run, and running containers anywhere
-  but local Docker would make those failures more common.
-  * In monitor_task_execution, calls to Docker to check on container status are expected to succeed. If one fails the
-    whole thing is aborted. It should retry with backoff and only give up after a while.
-  * The recover_runs function needs to account for the fact that sometimes the event_ids mentioned within runs might
-    not exist anymore. It should also not return any errors but instead log them and move on, trying its best
-    despite any failures.
-
-# Small things I'll probably never get around to.
-
 * Events can be lost when the single sqlite write connection is busy. `EventBus::publish` only broadcasts an event after
   it's saved, and saving waits on the same write connection everything else uses. If that wait passes sqlx's 30 second
   acquire timeout the event is logged and dropped, and a dropped `CompletedTaskExecution` leaves its run stuck in
   `running` forever. Since everything depends on events we don't want to just broadcast unsaved ones; giving the event
   log its own sqlite database, so it never waits behind other writes, is probably the fix.
-* Stop holding the sqlite write connection across slow work. There's only one, so anything slow done while holding it
-  stalls every write in Gofer, event publishing included. For example `launch_new_run` keeps its `BEGIN IMMEDIATE`
-  transaction open across `secret_store.put`. Worth going through the other `write_conn()` callers for the same thing.
-* Dropshot has implemented a trait API which would speed up compliation times, get rid of the circular dependency on
-  the openapi files, and overall lead to more maintainable code. Right now it doesn't quite work due to the main api
-  trait being too large. (We'd have to write all the handlers in one very large file or split them up).
-  https://github.com/oxidecomputer/dropshot/issues/1069 should fix this.
 * Extension `registry_auth` hasn't been tested against a real private registry yet.
 * Write/Design a way to clean up expired tokens after long enough.
 * Pagination...everywhere.
@@ -57,9 +39,9 @@
   all of those exit with 1 and only the error message tells them apart.
 * ARM and mixed platforms. Images are always linux/amd64 today. A platform override per task would cover ARM servers,
   and if Gofer becomes distributed, each machine might need its own.
-* Identity tokens for tasks that are only a base image. Those are downloaded with oci-client, which can only trade a
-  username and password for a registry token, so a login that's an identity token (some registries hand these out in
-  place of a password) only works for tasks built with BuildKit.
+* Identity tokens for tasks that are only a base image. Identity tokens in general is poorly supported. Those are
+  downloaded with oci-client, which can only trade a username and password for a registry token, so a login that's an
+  identity token (some registries hand these out in place of a password) only works for tasks built with BuildKit.
 * Image cleanup can delete a blob that was just uploaded. `remove_unless_newer` in `images.rs` checks a file's time
   and then deletes it, and an upload can rename a fresh copy into place between the two. The upload still gets a 204,
   and registering fails until the next `gofer up` uploads the blob again. Renaming the file aside, checking its time
@@ -69,24 +51,18 @@
   task. Loads could get a client with a much longer timeout of their own, or none.
 * Upload blobs in parallel. `gofer up` sends them one at a time, which is slow when a pipeline's first upload is a
   few large layers.
-
-### SecretStore
-
-- It would be cool to get at least one other secret store implementation like Vault.
-  - Vault would give us a prefix path and we'd store secrets under it, managing reads and writes the same way the
+* It would be cool to get at least one other secret store implementation like Vault.
+  * Vault would give us a prefix path and we'd store secrets under it, managing reads and writes the same way the
     sqlite store does.
-- The Github extension's installation token lasts an hour, and it's made when the webhook arrives. A run that waits
+* The Github extension's installation token lasts an hour, and it's made when the webhook arrives. A run that waits
   in the queue for longer, or a task that starts more than an hour in, gets an expired token. Fixing that properly
   would mean Gofer asking the extension for a fresh value when each task starts, instead of the extension handing
   one over when the run starts.
-- Deleting a pipeline leaves its secret values in the secret store. The `secret_store_pipeline_keys` rows cascade away
+* Deleting a pipeline leaves its secret values in the secret store. The `secret_store_pipeline_keys` rows cascade away
   with the pipeline, but nothing deletes the values they pointed to. That covers pipeline secrets and the
   `inject_api_token` token's secret.
-
-### ObjectStore
-
 - We could probably make the default object store pretty good for trival to medium size deployments by implementing a
-  CAS.
+  CAS?
 - Deleting a pipeline, namespace, or extension removes its object rows through the DB cascade, but nothing deletes the
   files in the store. Those files take disk space without counting toward any object size limit. Delete them along
   with the rows, and add a sweep that removes store keys with no DB row, which also catches uploads that finished
@@ -179,13 +155,6 @@ There are several useful things we can do with the concept of extensions:
   time to catch up to its large ecosystem and then to do it properly would require non-insignificant maintenance.
 
 ### Public Gofer ideas
-
-- Can we give user's a timeout that is super low, like a total container runtime of a few minutes. The only way to get
-  past this is to sign up from a differnet IP. That way you can try it out, but you can't just run your own crypto shit
-  on it.
-- Once the timeout is up we simply log the IP and prevent that user from making any more requests.
-- We might be able to get this for free in some ratelimiting libraries, we'd have to have the user sign up in
-  some way first in order to prevent people from abusing. We can ratelimit routes that need to be always public per IP.
 - How do we secure the running of containers? We can do somethings like preventing root user for the container:
   https://firecracker-microvm.github.io/
 

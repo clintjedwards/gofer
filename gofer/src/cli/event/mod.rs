@@ -320,9 +320,14 @@ fn describe(kind: &Kind) -> (&'static str, Vec<String>) {
             namespace_id,
             pipeline_id,
             run_id,
+            reason,
         } => (
             "run cancelling",
-            vec![pipeline(namespace_id, pipeline_id), field("run", run_id)],
+            vec![
+                pipeline(namespace_id, pipeline_id),
+                field("run", run_id),
+                reason.description.dimmed().to_string(),
+            ],
         ),
         Kind::CreatedTaskExecution {
             namespace_id,

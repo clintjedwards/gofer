@@ -204,6 +204,18 @@ func TestInvalidSkipDates(t *testing.T) {
 	}
 }
 
+func TestCancelOldestRunsNeedsParallelism(t *testing.T) {
+	err := NewPipeline("simple-test-pipeline", "Simple Test Pipeline").CancelOldestRuns(true).Validate()
+	if err == nil {
+		t.Error("expected cancel_oldest_runs without parallelism to be rejected")
+	}
+
+	err = NewPipeline("simple-test-pipeline", "Simple Test Pipeline").Parallelism(1).CancelOldestRuns(true).Validate()
+	if err != nil {
+		t.Errorf("expected cancel_oldest_runs with parallelism to pass; %v", err)
+	}
+}
+
 func TestInjectAPITokens(t *testing.T) {
 	pipeline := NewPipeline("inject-test-pipeline", "").Task(NewTask("task-1", "").InjectAPIToken(true))
 	if pipeline.Pipeline.Tasks[0].Task.InjectAPIToken == false {

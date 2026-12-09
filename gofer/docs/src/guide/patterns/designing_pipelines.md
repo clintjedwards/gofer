@@ -21,7 +21,9 @@ graph doesn't do what you expected.
 By default a pipeline can have many runs going at once. That's fine for tests, but not for a deploy, or anything that
 updates a shared pipeline object like a cache, where the last run to finish wins. Set
 [`Parallelism(1)`](../../ref/pipeline_configuration/index.html#limiting-concurrent-runs) on those pipelines so new runs
-wait for the current one to finish.
+wait for the current one to finish. If only the newest run matters, like deploying whatever was pushed last, add
+[`CancelOldestRuns(true)`](../../ref/pipeline_configuration/index.html#cancelling-the-oldest-run-instead) so a new
+run replaces the current one instead of waiting behind it.
 
 ## Keep your pipeline config next to your code.
 

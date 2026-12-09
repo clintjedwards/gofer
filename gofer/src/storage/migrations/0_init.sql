@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS pipeline_configs (
     pipeline_id  TEXT    NOT NULL,
     version      INTEGER NOT NULL,
     parallelism  INTEGER NOT NULL,
+    cancel_oldest_runs INTEGER NOT NULL CHECK (cancel_oldest_runs IN (0, 1)),
     allow_runs_from TEXT NOT NULL,
     skip_dates   TEXT    NOT NULL,
     name         TEXT    NOT NULL,

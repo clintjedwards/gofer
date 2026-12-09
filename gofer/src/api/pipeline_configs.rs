@@ -80,6 +80,10 @@ pub struct Config {
     /// The amount of runs allowed to happen at any given time.
     pub parallelism: u64,
 
+    /// When the pipeline is at its parallelism limit, a new run cancels the oldest one instead of waiting for it, so
+    /// only the newest runs are kept.
+    pub cancel_oldest_runs: bool,
+
     /// Other pipelines whose runs may start runs of this one, as `namespace/pipeline` patterns. Each half is a regex
     /// that has to match the whole id.
     pub allow_runs_from: Vec<String>,
@@ -120,6 +124,7 @@ impl Config {
             pipeline_id: pipeline_id.into(),
             version,
             parallelism: config.parallelism.try_into()?,
+            cancel_oldest_runs: config.cancel_oldest_runs,
             allow_runs_from: config.allow_runs_from,
             skip_dates: config.skip_dates,
             name: config.name,
@@ -184,6 +189,7 @@ impl Config {
             pipeline_id: self.pipeline_id.clone(),
             version: self.version.try_into()?,
             parallelism: self.parallelism.try_into()?,
+            cancel_oldest_runs: self.cancel_oldest_runs,
             allow_runs_from,
             skip_dates,
             name: self.name.clone(),
@@ -255,6 +261,7 @@ impl Config {
             pipeline_id: config.pipeline_id,
             version: config.version.try_into()?,
             parallelism: config.parallelism.try_into()?,
+            cancel_oldest_runs: config.cancel_oldest_runs,
             allow_runs_from,
             skip_dates,
             name: config.name,

@@ -297,6 +297,9 @@ impl RunShepherd {
         let mut is_cancelled = false;
         let mut is_failed = false;
 
+        // Set when the whole run was cancelled, which says why. A single task execution being cancelled doesn't.
+        let mut cancel_reason: Option<runs::StatusReason> = None;
+
         // Wait for events and then process what should happen after we recieve them.
         loop {
             let event = match event_stream.next().await {
@@ -349,6 +352,7 @@ impl RunShepherd {
                     namespace_id,
                     pipeline_id,
                     run_id,
+                    reason,
                 } => {
                     // Make sure we only handle events for our specific run.
                     if namespace_id != self.pipeline.metadata.namespace_id
@@ -380,6 +384,7 @@ impl RunShepherd {
                     }
 
                     is_cancelled = true;
+                    cancel_reason = Some(reason);
                 }
                 _ => {}
             }
@@ -415,11 +420,11 @@ impl RunShepherd {
                 .set_run_complete(
                     &mut conn,
                     runs::Status::Cancelled,
-                    Some(runs::StatusReason {
+                    Some(cancel_reason.unwrap_or(runs::StatusReason {
                         reason: runs::StatusReasonType::AbnormalExit,
-                        description: "One or more task executions were cancelled during execution"
-                            .into(),
-                    }),
+                        description:
+                            "One or more task executions were cancelled during execution".into(),
+                    })),
                 )
                 .await;
 

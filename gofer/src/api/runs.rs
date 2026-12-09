@@ -125,7 +125,7 @@ pub enum StatusReasonType {
     SkipDate,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[schemars(rename = "run_status_reason")]
 pub struct StatusReason {
     /// The specific type of run failure.
@@ -968,6 +968,10 @@ pub async fn cancel_run(
             namespace_id: path.namespace_id,
             pipeline_id: path.pipeline_id,
             run_id: path.run_id,
+            reason: StatusReason {
+                reason: StatusReasonType::UserCancelled,
+                description: "Cancelled while it was running".into(),
+            },
         });
 
     Ok(HttpResponseDeleted())

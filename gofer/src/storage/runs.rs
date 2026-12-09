@@ -149,6 +149,9 @@ pub struct QueuedRun {
     /// The parallelism limit from the config version the run was created with.
     pub parallelism: i64,
 
+    /// Whether the run's config version cancels older runs to make room instead of waiting for them.
+    pub cancel_oldest_runs: bool,
+
     /// The pipeline's current state, so runs of a pipeline that was disabled while they waited can be dropped.
     pub pipeline_state: String,
 
@@ -158,8 +161,8 @@ pub struct QueuedRun {
 
 /// Every pending run across Gofer, oldest first.
 pub async fn list_queued(conn: &mut SqliteConnection) -> Result<Vec<QueuedRun>, StorageError> {
-    let sql = "SELECT r.namespace_id, r.pipeline_id, r.run_id, c.parallelism, m.state AS pipeline_state, \
-    m.disabled_until AS pipeline_disabled_until \
+    let sql = "SELECT r.namespace_id, r.pipeline_id, r.run_id, c.parallelism, c.cancel_oldest_runs, \
+    m.state AS pipeline_state, m.disabled_until AS pipeline_disabled_until \
     FROM runs r \
     JOIN pipeline_configs c ON c.namespace_id = r.namespace_id AND c.pipeline_id = r.pipeline_id \
         AND c.version = r.pipeline_config_version \
@@ -185,19 +188,22 @@ pub async fn count_queued(conn: &mut SqliteConnection) -> Result<i64, StorageErr
         .await
 }
 
-#[derive(Clone, Debug, Default, FromRow)]
-pub struct RunningCount {
+#[derive(Clone, Debug, Default, FromRow, PartialEq, Eq, Hash)]
+pub struct RunningRun {
     pub namespace_id: String,
     pub pipeline_id: String,
-    pub count: i64,
+    pub run_id: i64,
 }
 
-/// How many runs each pipeline has running. Pipelines with none are left out.
-pub async fn count_running(conn: &mut SqliteConnection) -> Result<Vec<RunningCount>, StorageError> {
-    let sql = "SELECT namespace_id, pipeline_id, COUNT(*) AS count FROM runs WHERE state = 'running' \
-    GROUP BY namespace_id, pipeline_id;";
+/// Every running run across Gofer. The dispatcher counts these against the limits, and needs their IDs to find the
+/// oldest ones for pipelines that cancel them.
+pub async fn list_running_ids(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<RunningRun>, StorageError> {
+    let sql = "SELECT namespace_id, pipeline_id, run_id FROM runs WHERE state = 'running' \
+    ORDER BY namespace_id, pipeline_id, run_id;";
 
-    let query = sqlx::query_as::<_, RunningCount>(sql);
+    let query = sqlx::query_as::<_, RunningRun>(sql);
 
     query
         .fetch_all(conn)
@@ -481,6 +487,7 @@ mod tests {
             pipeline_id: "some_pipeline_id".to_string(),
             version: 1,
             parallelism: 4,
+            cancel_oldest_runs: false,
             allow_runs_from: "[]".into(),
             skip_dates: "[]".into(),
             name: "New Test Pipeline".to_string(),
@@ -723,16 +730,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_count_running_runs() {
+    async fn test_list_running_run_ids() {
         let (_harness, mut conn) = setup().await.expect("Failed to set up DB");
+        insert_pending(&mut conn, 4, "1000").await;
 
-        let counts = count_running(&mut conn)
+        let running = list_running_ids(&mut conn)
             .await
-            .expect("Failed to count running runs");
+            .expect("Failed to list running runs");
 
-        assert_eq!(counts.len(), 1);
-        assert_eq!(counts[0].pipeline_id, "some_pipeline_id");
-        assert_eq!(counts[0].count, 2);
+        let ids: Vec<i64> = running.iter().map(|run| run.run_id).collect();
+        assert_eq!(ids, vec![1, 2], "Should only return running runs");
+        assert_eq!(running[0].pipeline_id, "some_pipeline_id");
     }
 
     #[tokio::test]

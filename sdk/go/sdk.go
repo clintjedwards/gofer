@@ -537,6 +537,9 @@ type Config struct {
 	// AllowRunsFrom Other pipelines whose runs may start runs of this one, as `namespace/pipeline` patterns. Each half is a regex that has to match the whole id.
 	AllowRunsFrom []string `json:"allow_runs_from"`
 
+	// CancelOldestRuns When the pipeline is at its parallelism limit, a new run cancels the oldest one instead of waiting for it, so only the newest runs are kept.
+	CancelOldestRuns bool `json:"cancel_oldest_runs"`
+
 	// Deprecated Time in epoch milliseconds when this pipeline config was not longer used.
 	Deprecated uint64 `json:"deprecated"`
 
@@ -1105,7 +1108,10 @@ type Kind12 struct {
 	StartedRunCancellation struct {
 		NamespaceId string `json:"namespace_id"`
 		PipelineId  string `json:"pipeline_id"`
-		RunId       uint64 `json:"run_id"`
+
+		// Reason Why the run is being cancelled. The run ends with this as its status reason.
+		Reason RunStatusReason `json:"reason"`
+		RunId  uint64          `json:"run_id"`
 	} `json:"started_run_cancellation"`
 }
 
@@ -1416,6 +1422,9 @@ type Parameter struct {
 type Pipeline struct {
 	// AllowRunsFrom Other pipelines whose runs may start runs of this one, as `namespace/pipeline` patterns. Each half is a regex that has to match the whole id, so `team-a-.*/.*` allows every pipeline in namespaces starting with `team-a-`. Defaults to empty so configs built with older SDKs still parse.
 	AllowRunsFrom *[]string `json:"allow_runs_from,omitempty"`
+
+	// CancelOldestRuns When the pipeline is at its parallelism limit, a new run cancels the oldest one instead of waiting for it, so only the newest runs are kept. Needs `parallelism` set. Defaults to false so configs built with older SDKs still parse.
+	CancelOldestRuns *bool `json:"cancel_oldest_runs,omitempty"`
 
 	// Description Short description of what the pipeline is used for.
 	Description *string `json:"description"`
@@ -6947,6 +6956,7 @@ func NewStreamEventsRequest(server string, params *StreamEventsParams) (*http.Re
 		queryValues := queryURL.Query()
 
 		if params.History != nil {
+
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "history", runtime.ParamLocationQuery, *params.History); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -6958,9 +6968,11 @@ func NewStreamEventsRequest(server string, params *StreamEventsParams) (*http.Re
 					}
 				}
 			}
+
 		}
 
 		if params.Reverse != nil {
+
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "reverse", runtime.ParamLocationQuery, *params.Reverse); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -6972,6 +6984,7 @@ func NewStreamEventsRequest(server string, params *StreamEventsParams) (*http.Re
 					}
 				}
 			}
+
 		}
 
 		queryURL.RawQuery = queryValues.Encode()
@@ -7729,6 +7742,7 @@ func NewListExtensionSubscriptionsRequest(server string, extensionId string, par
 		queryValues := queryURL.Query()
 
 		if params.IncludeDisabled != nil {
+
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "include_disabled", runtime.ParamLocationQuery, *params.IncludeDisabled); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -7740,6 +7754,7 @@ func NewListExtensionSubscriptionsRequest(server string, extensionId string, par
 					}
 				}
 			}
+
 		}
 
 		queryURL.RawQuery = queryValues.Encode()
@@ -8718,6 +8733,7 @@ func NewPutPipelineObjectRequestWithBody(server string, namespaceId string, pipe
 		queryValues := queryURL.Query()
 
 		if params.Force != nil {
+
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "force", runtime.ParamLocationQuery, *params.Force); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -8729,6 +8745,7 @@ func NewPutPipelineObjectRequestWithBody(server string, namespaceId string, pipe
 					}
 				}
 			}
+
 		}
 
 		queryURL.RawQuery = queryValues.Encode()
@@ -8781,6 +8798,7 @@ func NewListRunsRequest(server string, namespaceId string, pipelineId string, pa
 		queryValues := queryURL.Query()
 
 		if params.Limit != nil {
+
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -8792,9 +8810,11 @@ func NewListRunsRequest(server string, namespaceId string, pipelineId string, pa
 					}
 				}
 			}
+
 		}
 
 		if params.Offset != nil {
+
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "offset", runtime.ParamLocationQuery, *params.Offset); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -8806,9 +8826,11 @@ func NewListRunsRequest(server string, namespaceId string, pipelineId string, pa
 					}
 				}
 			}
+
 		}
 
 		if params.Reverse != nil {
+
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "reverse", runtime.ParamLocationQuery, *params.Reverse); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -8820,9 +8842,11 @@ func NewListRunsRequest(server string, namespaceId string, pipelineId string, pa
 					}
 				}
 			}
+
 		}
 
 		if params.Since != nil {
+
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "since", runtime.ParamLocationQuery, *params.Since); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -8834,6 +8858,7 @@ func NewListRunsRequest(server string, namespaceId string, pipelineId string, pa
 					}
 				}
 			}
+
 		}
 
 		queryURL.RawQuery = queryValues.Encode()
@@ -9352,6 +9377,7 @@ func NewGetLogsRequest(server string, namespaceId string, pipelineId string, run
 		queryValues := queryURL.Query()
 
 		if params.Tail != nil {
+
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "tail", runtime.ParamLocationQuery, *params.Tail); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
@@ -9363,6 +9389,7 @@ func NewGetLogsRequest(server string, namespaceId string, pipelineId string, run
 					}
 				}
 			}
+
 		}
 
 		queryURL.RawQuery = queryValues.Encode()

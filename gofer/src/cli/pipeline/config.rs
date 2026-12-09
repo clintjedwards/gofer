@@ -155,7 +155,7 @@ impl Cli {
 
         const TEMPLATE: &str = r#"
   {{ vertical_line }} Version: {{ version }}
-  {{ vertical_line }} Parallelism: {{ parallelism }}
+  {{ vertical_line }} Parallelism: {{ parallelism }}{% if cancel_oldest_runs %}, new runs cancel the oldest{% endif %}
   {%- if allow_runs_from %}
   {{ vertical_line }} Allows runs from: {{ allow_runs_from }}
   {%- endif %}
@@ -179,6 +179,7 @@ impl Cli {
         context.insert("vertical_line", &rail());
         context.insert("version", &format!("v{}", config.config.version));
         context.insert("parallelism", &config.config.parallelism);
+        context.insert("cancel_oldest_runs", &config.config.cancel_oldest_runs);
         context.insert("allow_runs_from", &config.config.allow_runs_from.join(", "));
         context.insert("skip_dates", &config.config.skip_dates.join(", "));
         context.insert("tasks", &tasks_table(&config.config.tasks));

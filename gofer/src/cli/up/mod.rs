@@ -432,6 +432,10 @@ fn new_fields(config: &gofer_sdk::api::types::Pipeline, hashes: &HashMap<&str, &
         config.description.clone().unwrap_or_default(),
     );
     fields.insert("parallelism".into(), config.parallelism.to_string());
+    fields.insert(
+        "cancel_oldest_runs".into(),
+        config.cancel_oldest_runs.to_string(),
+    );
     fields.insert("allow_runs_from".into(), config.allow_runs_from.join(", "));
     fields.insert("skip_dates".into(), config.skip_dates.join(", "));
 
@@ -464,6 +468,10 @@ fn current_fields(config: &gofer_sdk::api::types::Config) -> Fields {
     fields.insert("name".into(), config.name.clone());
     fields.insert("description".into(), config.description.clone());
     fields.insert("parallelism".into(), config.parallelism.to_string());
+    fields.insert(
+        "cancel_oldest_runs".into(),
+        config.cancel_oldest_runs.to_string(),
+    );
     fields.insert("allow_runs_from".into(), config.allow_runs_from.join(", "));
     fields.insert("skip_dates".into(), config.skip_dates.join(", "));
 
@@ -725,6 +733,7 @@ mod tests {
             "pipeline_id": "simple",
             "version": 1,
             "parallelism": 0,
+            "cancel_oldest_runs": false,
             "allow_runs_from": [],
             "skip_dates": [],
             "name": "Simple",

@@ -3918,6 +3918,10 @@
               "type": "string"
             }
           },
+          "cancel_oldest_runs": {
+            "description": "When the pipeline is at its parallelism limit, a new run cancels the oldest one instead of waiting for it, so only the newest runs are kept.",
+            "type": "boolean"
+          },
           "deprecated": {
             "description": "Time in epoch milliseconds when this pipeline config was not longer used.",
             "type": "integer",
@@ -3983,6 +3987,7 @@
         },
         "required": [
           "allow_runs_from",
+          "cancel_oldest_runs",
           "deprecated",
           "description",
           "name",
@@ -5361,6 +5366,14 @@
                   "pipeline_id": {
                     "type": "string"
                   },
+                  "reason": {
+                    "description": "Why the run is being cancelled. The run ends with this as its status reason.",
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/run_status_reason"
+                      }
+                    ]
+                  },
                   "run_id": {
                     "type": "integer",
                     "format": "uint64",
@@ -5370,6 +5383,7 @@
                 "required": [
                   "namespace_id",
                   "pipeline_id",
+                  "reason",
                   "run_id"
                 ]
               }
@@ -6175,6 +6189,11 @@
             "items": {
               "type": "string"
             }
+          },
+          "cancel_oldest_runs": {
+            "description": "When the pipeline is at its parallelism limit, a new run cancels the oldest one instead of waiting for it, so only the newest runs are kept. Needs `parallelism` set. Defaults to false so configs built with older SDKs still parse.",
+            "default": false,
+            "type": "boolean"
           },
           "description": {
             "nullable": true,

@@ -37,13 +37,14 @@ type PipelineWrapper struct {
 // A pipeline is a representation of a Gofer pipeline, the structure in which users represent what they
 // want to run in Gofer.
 type Pipeline struct {
-	ID            string         `json:"id" example:"my_pipeline_name" doc:"Unique Identifier for the pipeline"`                                                                                 // Unique Identifier for the pipeline.
-	Name          string         `json:"name" example:"My Pipeline Name" doc:"Humanized name for the pipeline"`                                                                                  // Humanized name for the pipeline.
-	Description   string         `json:"description" example:"This pipeline is used for x" doc:"A short description for the pipeline"`                                                           // A short description for the pipeline.
-	Parallelism   int64          `json:"parallelism" example:"2" doc:"The total amount of pipelines run allowed at any given time"`                                                              // How many runs are allowed to run at the same time.
-	AllowRunsFrom []string       `json:"allow_runs_from,omitempty" example:"[\"team-a-.*/.*\"]" doc:"Other pipelines whose runs may start runs of this one, as namespace/pipeline patterns"`     // Other pipelines whose runs may start runs of this one.
-	SkipDates     []string       `json:"skip_dates,omitempty" example:"[\"12/25\", \"11/22-11/28:thu\"]" doc:"Days the pipeline does not run, as MM/DD or MM/DD-MM/DD with an optional weekday"` // Days the pipeline does not run.
-	Tasks         []*TaskWrapper `json:"tasks" doc:"The task set of the pipeline. AKA which containers should run"`                                                                              // The task set of the pipeline. AKA which containers should be run.
+	ID               string         `json:"id" example:"my_pipeline_name" doc:"Unique Identifier for the pipeline"`                                                                                 // Unique Identifier for the pipeline.
+	Name             string         `json:"name" example:"My Pipeline Name" doc:"Humanized name for the pipeline"`                                                                                  // Humanized name for the pipeline.
+	Description      string         `json:"description" example:"This pipeline is used for x" doc:"A short description for the pipeline"`                                                           // A short description for the pipeline.
+	Parallelism      int64          `json:"parallelism" example:"2" doc:"The total amount of pipelines run allowed at any given time"`                                                              // How many runs are allowed to run at the same time.
+	CancelOldestRuns bool           `json:"cancel_oldest_runs,omitempty" example:"true" doc:"When at the parallelism limit, cancel the oldest run instead of waiting for it"`                       // Cancel the oldest run instead of queueing new ones.
+	AllowRunsFrom    []string       `json:"allow_runs_from,omitempty" example:"[\"team-a-.*/.*\"]" doc:"Other pipelines whose runs may start runs of this one, as namespace/pipeline patterns"`     // Other pipelines whose runs may start runs of this one.
+	SkipDates        []string       `json:"skip_dates,omitempty" example:"[\"12/25\", \"11/22-11/28:thu\"]" doc:"Days the pipeline does not run, as MM/DD or MM/DD-MM/DD with an optional weekday"` // Days the pipeline does not run.
+	Tasks            []*TaskWrapper `json:"tasks" doc:"The task set of the pipeline. AKA which containers should run"`                                                                              // The task set of the pipeline. AKA which containers should be run.
 }
 
 // `Pipeline` represents a sequence of tasks, where each task is a discrete unit of work encapsulated within a container.
@@ -99,6 +100,11 @@ func (p *PipelineWrapper) Validate() error {
 		return err
 	}
 
+	// Mirrors the Rust SDK's check; the Gofer API runs that one on registration either way.
+	if p.Pipeline.CancelOldestRuns && p.Pipeline.Parallelism == 0 {
+		return fmt.Errorf("invalid cancel_oldest_runs; needs parallelism set to how many runs to keep")
+	}
+
 	for _, pattern := range p.Pipeline.AllowRunsFrom {
 		err = validateRunSource(pattern)
 		if err != nil {
@@ -132,6 +138,16 @@ func (p *PipelineWrapper) Description(description string) *PipelineWrapper {
 // How many runs are allowed to happen at the same time. 0 means no-limit.
 func (p *PipelineWrapper) Parallelism(parallelism int64) *PipelineWrapper {
 	p.Pipeline.Parallelism = parallelism
+	return p
+}
+
+// CancelOldestRuns makes a new run cancel the oldest one when the pipeline is at its Parallelism limit, instead of
+// waiting for it to finish. Runs still waiting their turn count too, so the pipeline only ever keeps its newest runs.
+// This suits pipelines where only the latest run matters, like deploying whatever was pushed last.
+//
+// Needs Parallelism set, since that's how many runs are kept.
+func (p *PipelineWrapper) CancelOldestRuns(cancelOldestRuns bool) *PipelineWrapper {
+	p.Pipeline.CancelOldestRuns = cancelOldestRuns
 	return p
 }
 

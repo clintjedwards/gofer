@@ -10,7 +10,8 @@
 //!   reads the queue and the running counts from the database, picks the runs that fit under their pipeline's limit
 //!   and the global one ([`dispatcher::select_runs_to_start`]), and claims each with a conditional update so a run can't be both
 //!   started and cancelled. There's only one, so two runs can never take the same slot. It wakes whenever a run is
-//!   queued or finishes, plus a periodic check in case a wake-up goes missing.
+//!   queued or finishes, plus a periodic check in case a wake-up goes missing. For pipelines that set
+//!   `cancel_oldest_runs`, it first cancels the runs that newer ones push out ([`dispatcher::select_runs_to_cancel`]).
 //!
 //! - **The run shepherd** ([`RunShepherd`]) is one per running run. It starts a task per task execution, plus
 //!   `monitor_run`, which watches the event bus until every task is done. Then it marks the run complete, which frees
@@ -167,8 +168,10 @@ impl Orchestrator {
         let notify = self.dispatch_notify.clone();
 
         tokio::spawn(async move {
+            let mut cancelling = std::collections::HashSet::new();
+
             loop {
-                if let Err(e) = dispatch_queued_runs(&api_state).await {
+                if let Err(e) = dispatch_queued_runs(&api_state, &mut cancelling).await {
                     error!(error = %e, "Could not dispatch queued runs");
                 }
 

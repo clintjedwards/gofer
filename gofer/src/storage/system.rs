@@ -205,6 +205,7 @@ mod tests {
                 pipeline_id: "active".into(),
                 version: 1,
                 parallelism: 0,
+                cancel_oldest_runs: false,
                 allow_runs_from: "[]".into(),
                 skip_dates: "[]".into(),
                 name: String::new(),

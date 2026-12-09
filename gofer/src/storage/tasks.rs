@@ -140,6 +140,7 @@ mod tests {
             pipeline_id: "test".to_string(),
             version: 1,
             parallelism: 4,
+            cancel_oldest_runs: false,
             allow_runs_from: "[]".into(),
             skip_dates: "[]".into(),
             name: "New Test Pipeline".to_string(),

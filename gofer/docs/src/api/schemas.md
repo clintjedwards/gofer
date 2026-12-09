@@ -52,6 +52,7 @@ A representation of the user's configuration settings for a particular pipeline.
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `allow_runs_from` | array of string | yes | Other pipelines whose runs may start runs of this one, as `namespace/pipeline` patterns. Each half is a regex that has to match the whole id. |
+| `cancel_oldest_runs` | boolean | yes | When the pipeline is at its parallelism limit, a new run cancels the oldest one instead of waiting for it, so only the newest runs are kept. |
 | `deprecated` | integer | yes | Time in epoch milliseconds when this pipeline config was not longer used. |
 | `description` | string | yes | Description of pipeline's purpose and other details. |
 | `name` | string | yes | Human readable name for pipeline. |
@@ -450,7 +451,7 @@ One of the variants below. Variants without a payload are sent as a plain string
 | `queued_run` | `namespace_id`: string<br>`pipeline_id`: string<br>`run_id`: integer |  |
 | `started_run` | `namespace_id`: string<br>`pipeline_id`: string<br>`run_id`: integer |  |
 | `completed_run` | `namespace_id`: string<br>`pipeline_id`: string<br>`run_id`: integer<br>`status`: [run_status](#run_status) |  |
-| `started_run_cancellation` | `namespace_id`: string<br>`pipeline_id`: string<br>`run_id`: integer |  |
+| `started_run_cancellation` | `namespace_id`: string<br>`pipeline_id`: string<br>`reason`: [run_status_reason](#run_status_reason)<br>`run_id`: integer |  |
 | `created_task_execution` | `namespace_id`: string<br>`pipeline_id`: string<br>`run_id`: integer<br>`task_execution_id`: string |  |
 | `started_task_execution` | `namespace_id`: string<br>`pipeline_id`: string<br>`run_id`: integer<br>`task_execution_id`: string |  |
 | `completed_task_execution` | `namespace_id`: string<br>`pipeline_id`: string<br>`run_id`: integer<br>`status`: [task_execution_status](#task_execution_status)<br>`task_execution_id`: string |  |
@@ -662,6 +663,7 @@ A string, one of:
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `allow_runs_from` | array of string | no | Other pipelines whose runs may start runs of this one, as `namespace/pipeline` patterns. Each half is a regex that has to match the whole id, so `team-a-.*/.*` allows every pipeline in namespaces starting with `team-a-`. Defaults to empty so configs built with older SDKs still parse. |
+| `cancel_oldest_runs` | boolean | no | When the pipeline is at its parallelism limit, a new run cancels the oldest one instead of waiting for it, so only the newest runs are kept. Needs `parallelism` set. Defaults to false so configs built with older SDKs still parse. |
 | `description` | string (nullable) | no | Short description of what the pipeline is used for. |
 | `id` | string | yes | Unique user defined identifier. |
 | `name` | string | yes | Humanized name, meant for display. |

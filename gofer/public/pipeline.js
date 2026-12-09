@@ -198,13 +198,22 @@ function renderSummary(pipeline, config, runs) {
     </div>`;
 
   const latest = runs[0];
-  const parallelism = config ? (config.parallelism === 0 ? "Server default" : `${config.parallelism} at a time`) : "-";
+  let parallelism = config ? (config.parallelism === 0 ? "Server default" : `${config.parallelism} at a time`) : "-";
+  if (config && config.cancel_oldest_runs) {
+    parallelism += ", newest kept";
+  }
 
   const cells = [
     cell("Created", formatTimestamp(pipeline.created)),
     cell("Last run", latest ? relativeTime(latest.created) : "Never", latest ? formatTimestamp(latest.created) : ""),
     cell("Config registered", config ? formatTimestamp(config.registered) : "-"),
-    cell("Parallelism", parallelism, "How many runs can be in progress at once"),
+    cell(
+      "Parallelism",
+      parallelism,
+      config && config.cancel_oldest_runs
+        ? "How many runs can be in progress at once. A new run cancels the oldest one instead of waiting for it"
+        : "How many runs can be in progress at once",
+    ),
   ];
 
   // Most pipelines don't allow this, so the row only shows up when there's something to say.

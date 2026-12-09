@@ -96,6 +96,8 @@ pub enum Kind {
         namespace_id: String,
         pipeline_id: String,
         run_id: u64,
+        /// Why the run is being cancelled. The run ends with this as its status reason.
+        reason: runs::StatusReason,
     },
 
     // Task execution events

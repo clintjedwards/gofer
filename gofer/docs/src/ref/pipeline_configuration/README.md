@@ -179,6 +179,25 @@ A run started while the pipeline is at its limit is queued as `pending` and star
 queued runs start oldest first. Cancelling a run that's still queued finishes it without it ever starting.
 A pipeline can't set a limit higher than the server's.
 
+#### Cancelling the oldest run instead
+
+Sometimes only the newest run matters, like a pipeline that deploys whatever was pushed last. Waiting for an old run to
+finish just delays the one you want. Add `CancelOldestRuns` and a new run cancels the oldest one instead:
+
+```go
+pipeline := sdk.NewPipeline("deploy", "Deploy").
+    Parallelism(1).
+    CancelOldestRuns(true)
+```
+
+The pipeline keeps its newest runs, as many as `Parallelism` allows, and cancels the rest. Runs still queued count
+too, so if three runs pile up behind a limit of 1, the two older ones are cancelled and only the newest one starts.
+A cancelled run keeps its slot until its tasks have stopped, so the new run never overlaps with it; that can take up
+to the server's `task_execution_stop_timeout_seconds`. A cancelled run's status reason names this setting and the run
+that replaced it.
+
+`CancelOldestRuns` needs `Parallelism` set, since that's how many runs are kept.
+
 ### Skipping Dates
 
 Use `SkipDates` to list days a pipeline shouldn't run, like holidays:
