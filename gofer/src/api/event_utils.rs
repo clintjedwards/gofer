@@ -2,13 +2,17 @@ use crate::{
     api::{epoch_milli, extensions, runs, task_executions},
     storage,
 };
-use anyhow::{Context, Result, bail};
-use async_trait::async_trait;
+use anyhow::{Context, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 use strum::{Display, EnumDiscriminants, EnumIter, EnumString};
-use tokio::sync::broadcast;
-use tracing::{debug, error, info, trace};
+use tokio::sync::{broadcast, mpsc};
+use tracing::{error, info, trace, warn};
 use uuid::Uuid;
 
 #[derive(
@@ -228,91 +232,93 @@ impl Event {
     }
 }
 
-#[async_trait]
-pub trait EventListener: Send {
-    async fn next(&mut self) -> Result<Event>;
+/// A position in the event log that every event published so far comes before, and every later one comes after. Event
+/// ids sort by when they were made, so a new id is all it takes; it doesn't belong to any event.
+pub fn position_now() -> String {
+    Uuid::now_v7().to_string()
 }
 
-pub struct HistoricalEventListener {
-    /// Handle to the database pool so that we can populate events from the database.
+/// How many events a listener reads from the database at a time while it's catching up.
+const CATCH_UP_BATCH_SIZE: i64 = 50;
+
+/// How long a listener waits before trying again when it can't read from the database.
+const CATCH_UP_RETRY_DELAY: Duration = Duration::from_secs(1);
+
+/// Hands out every event after a certain point, in order and without skipping any.
+///
+/// Events normally come from the broadcast channel, which is all in memory. The channel only holds so many though, and
+/// drops the oldest ones on a listener that's too far behind. A run that missed one of its tasks finishing would wait
+/// for it forever, so a listener that falls behind reads what it missed from the database and then goes back to the
+/// channel. Listeners that start in the past catch up the same way.
+pub struct EventListener {
     storage: storage::Db,
+    channel: broadcast::Receiver<Event>,
 
-    /// The last ID that was given to the user. We keep this so that we can understand where to filter or query from.
-    last_id_read: Option<String>,
+    /// The id of the last event handed out, or the position to start after.
+    position: String,
 
-    /// The event stream populated by the database.
-    stream: std::collections::VecDeque<Event>,
+    /// Whether there might be events after `position` that can only be found in the database.
+    catching_up: bool,
+
+    /// Events read from the database that haven't been handed out yet.
+    backlog: VecDeque<storage::events::Event>,
 }
 
-impl HistoricalEventListener {
-    async fn repopulate_queue(&mut self) -> Result<()> {
-        if self.last_id_read.is_none() {
-            bail!(
-                "When attempting to repopulate queue the last_id_read was empty; this should not happen."
-            );
-        }
+impl EventListener {
+    /// Waits for the next event. It only returns an error once nothing can be published anymore.
+    ///
+    /// This gets used in `tokio::select!`, which drops it partway whenever another branch finishes first. That can't
+    /// lose events, since nothing is taken out of the channel or the database without being kept in `self`.
+    pub async fn next(&mut self) -> Result<Event> {
+        loop {
+            while let Some(stored) = self.backlog.pop_front() {
+                self.position = stored.id.clone();
 
-        let mut conn = match self.storage.read_conn().await {
-            Ok(conn) => conn,
-            Err(err) => {
-                bail!(
-                    "Could not establish connection to database in order to read events: {:#?}",
-                    err
-                );
+                // Events saved by an older version of Gofer might not parse anymore. Stopping on one would keep the
+                // listener from ever getting to the events after it.
+                match Event::try_from(stored) {
+                    Ok(event) => return Ok(event),
+                    Err(err) => {
+                        warn!(id = self.position, error = %format!("{err:#}"), "Skipping event that can't be read");
+                    }
+                }
             }
-        };
 
-        let events = storage::events::list_by_id(
-            &mut conn,
-            self.last_id_read.as_ref().unwrap(),
-            50,
-        )
-        .await
-        .context(
-            "Could not list historical events while attempting to populate events from database.",
-        )?;
+            if self.catching_up {
+                match self.read_backlog().await {
+                    Ok(events) => {
+                        // Events are saved before they're sent to the channel, so once a read comes up short,
+                        // everything newer is either in the channel already or on its way there.
+                        self.catching_up = events.len() as i64 == CATCH_UP_BATCH_SIZE;
+                        self.backlog = events.into();
+                    }
+                    Err(err) => {
+                        error!(error = %err, "Could not read events from database; trying again");
+                        tokio::time::sleep(CATCH_UP_RETRY_DELAY).await;
+                    }
+                }
 
-        for storage_event in events {
-            let event: Event = storage_event.try_into()?;
-            self.stream.push_back(event);
+                continue;
+            }
+
+            match self.channel.recv().await {
+                // The channel can still hold events that were already read from the database.
+                Ok(event) if event.id <= self.position => {}
+                Ok(event) => {
+                    self.position = event.id.clone();
+                    return Ok(event);
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => self.catching_up = true,
+                Err(err @ broadcast::error::RecvError::Closed) => {
+                    return Err(err).context("Could not receive event");
+                }
+            }
         }
-
-        Ok(())
     }
 
-    pub async fn next(&mut self) -> Option<Event> {
-        if let Some(event) = self.stream.pop_front() {
-            return Some(event);
-        }
-
-        if let Err(err) = self.repopulate_queue().await {
-            error!(
-                error = %err,
-                "Failed to repopulate queue",
-            );
-
-            return None;
-        }
-
-        self.stream.pop_front()
-    }
-}
-
-#[async_trait]
-impl EventListener for HistoricalEventListener {
-    async fn next(&mut self) -> Result<Event> {
-        self.next()
-            .await
-            .ok_or(anyhow::anyhow!("Could not receive event"))
-    }
-}
-
-#[async_trait]
-impl EventListener for broadcast::Receiver<Event> {
-    async fn next(&mut self) -> Result<Event> {
-        self.recv()
-            .await
-            .map_err(|e| anyhow::anyhow!("Could not receive event; {:#?}", e))
+    async fn read_backlog(&self) -> Result<Vec<storage::events::Event>, storage::StorageError> {
+        let mut conn = self.storage.read_conn().await?;
+        storage::events::list_after(&mut conn, &self.position, CATCH_UP_BATCH_SIZE).await
     }
 }
 
@@ -320,19 +326,37 @@ impl EventListener for broadcast::Receiver<Event> {
 /// It allows a subscriber to listen to events and a sender to emit events.
 /// This is useful as it provides an internal interface for functions to listen for events.
 /// But it's even more powerful when you think of the outside applications that can be written on top.
+///
+/// Published events go into a queue, and a single task takes them out one at a time, saving each one before sending it
+/// to listeners. Everything in Gofer relies on that: runs only move forward when they hear their events, and after a
+/// restart they're recovered from the saved ones. So an event that can't be saved is retried until it can be, instead
+/// of being dropped, and the events behind it wait their turn.
 #[derive(Debug, Clone)]
 pub struct EventBus {
     storage: storage::Db,
     broadcast_channel: broadcast::Sender<Event>,
+
+    /// Locked while an event gets its id and goes into the queue, so events are always saved and sent in id order.
+    /// Listeners use the ids to know where they are, so one that came late would look like it was already handled.
+    queue: Arc<Mutex<mpsc::UnboundedSender<Event>>>,
 }
 
 impl EventBus {
+    /// `storage` has to be the events database.
     pub fn new(storage: storage::Db, retention: u64, prune_interval: u64) -> Self {
-        let (tx, _) = broadcast::channel(100);
+        let (broadcast_channel, _) = broadcast::channel(100);
+        let (queue, queued_events) = mpsc::unbounded_channel();
+
+        tokio::spawn(save_and_send_events(
+            storage.clone(),
+            queued_events,
+            broadcast_channel.clone(),
+        ));
 
         let event_bus = Self {
             storage: storage.clone(),
-            broadcast_channel: tx,
+            broadcast_channel,
+            queue: Arc::new(Mutex::new(queue)),
         };
 
         tokio::spawn(async move {
@@ -344,181 +368,106 @@ impl EventBus {
                     }
                 };
 
-                tokio::time::sleep(tokio::time::Duration::from_secs(prune_interval)).await;
+                tokio::time::sleep(Duration::from_secs(prune_interval)).await;
             }
         });
 
         event_bus
     }
 
-    /// Returns a channel receiver end which can be used to list to live events as they are emitted.
-    /// Since this is done purely in memory it is faster and less DB heavy than [`subscribe_historical`].
-    pub fn subscribe_live(&self) -> impl EventListener + use<> {
-        self.broadcast_channel.subscribe()
+    /// Listens for events published from now on.
+    pub fn subscribe_live(&self) -> EventListener {
+        EventListener {
+            storage: self.storage.clone(),
+            channel: self.broadcast_channel.subscribe(),
+            position: position_now(),
+            catching_up: false,
+            backlog: VecDeque::new(),
+        }
     }
 
-    /// Returns a channel receiver end which can be used to listen to events as they are commited to the database.
-    /// You can provide an event ID to start from and the receiver returned will return events starting from that id.
+    /// Listens for every event after the given position, which is an event's id or something from [`position_now`]. It
+    /// starts with the ones that already happened, then continues with new ones as they're published.
+    pub fn subscribe_after(&self, position: &str) -> EventListener {
+        EventListener {
+            storage: self.storage.clone(),
+            channel: self.broadcast_channel.subscribe(),
+            position: position.to_string(),
+            catching_up: true,
+            backlog: VecDeque::new(),
+        }
+    }
+
+    /// Emits a new event. It returns right away; the event is saved and sent to listeners in the background.
     ///
-    /// Omitting the ID starts the subscription from the oldest event.
-    pub async fn subscribe_historical(
-        &self,
-        start_from: Option<String>,
-    ) -> Result<impl EventListener + use<>> {
-        let mut stream = std::collections::VecDeque::new();
-        let mut last_id_read = None;
+    /// Events live in a different database than what they're about, so publish them only after that's committed.
+    pub fn publish(&self, kind: Kind) -> Event {
+        let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
 
-        if let Some(id) = start_from {
-            last_id_read = Some(id.clone());
+        let event = Event::new(kind);
+        if queue.send(event.clone()).is_err() {
+            error!(id = event.id, kind = %event.kind, "Could not publish event; nothing is saving events anymore");
+        }
 
-            let mut conn = match self.storage.read_conn().await {
-                Ok(conn) => conn,
-                Err(err) => {
-                    bail!(
-                        "Could not establish connection to database in order to read events; {:#?}",
-                        err
-                    );
-                }
-            };
+        event
+    }
+}
 
-            let events = storage::events::list_by_id(&mut conn, &id, 50)
-                .await
-                .context(
-                    "Could not list historical events\
-                 while attempting to populate events from database.",
-                )?;
-
-            for storage_event in events {
-                let event: Event = storage_event.try_into()?;
-                stream.push_back(event);
+/// Saves each queued event and then sends it to listeners, until every [`EventBus`] is gone.
+async fn save_and_send_events(
+    storage: storage::Db,
+    mut queued_events: mpsc::UnboundedReceiver<Event>,
+    broadcast_channel: broadcast::Sender<Event>,
+) {
+    while let Some(event) = queued_events.recv().await {
+        let stored: storage::events::Event = match event.clone().try_into() {
+            Ok(stored) => stored,
+            // Trying again wouldn't help here, and would hold up every event behind it.
+            Err(err) => {
+                error!(error = %err, kind = %event.kind, "Could not publish event; Serialization error;");
+                continue;
             }
-        } else {
-            let mut conn = match self.storage.read_conn().await {
-                Ok(conn) => conn,
-                Err(err) => {
-                    bail!(
-                        "Could not establish connection to database in order to read events; {:#?}",
-                        err
-                    );
-                }
-            };
+        };
 
-            let events = storage::events::list(&mut conn, 0, 0, false)
-                .await
-                .context(
-                    "Could not list historical events\
-                 while attempting to populate events from database.",
-                )?;
+        save_event(&storage, &stored).await;
 
-            for storage_event in events {
-                let event: Event = storage_event.try_into()?;
-                stream.push_back(event);
+        trace!(id = event.id, kind = %event.kind, emitted = event.emitted, "new event");
+
+        // This only fails when nobody is listening, which is fine.
+        _ = broadcast_channel.send(event);
+    }
+}
+
+/// Saves an event, however many tries it takes. Failing here means something like a full disk, which nothing else in
+/// Gofer gets past either, and once it's fixed runs carry on from where they were.
+async fn save_event(storage: &storage::Db, event: &storage::events::Event) {
+    let mut delay = Duration::from_millis(100);
+
+    loop {
+        let result = match storage.write_conn().await {
+            Ok(mut conn) => storage::events::insert(&mut conn, event).await,
+            Err(err) => Err(err),
+        };
+
+        match result {
+            // It already exists if an earlier try was saved but still came back with an error.
+            Ok(()) | Err(storage::StorageError::Exists) => return,
+            Err(err) => {
+                error!(error = %err, id = event.id, retry_in = ?delay,
+                    "Could not save event; runs can't make progress until it's saved");
             }
         }
 
-        Ok(HistoricalEventListener {
-            storage: self.storage.clone(),
-            last_id_read,
-            stream,
-        })
-    }
-
-    /// Allows caller to emit a new event to the eventbus. Returns the resulting
-    /// event once it has been successfully published.
-    #[allow(dead_code)]
-    pub async fn try_publish(&self, kind: Kind) -> Result<Event> {
-        let new_event = Event::new(kind.clone());
-
-        let mut conn = self.storage.write_conn().await.with_context(|| {
-            format!(
-                "could not publish event for kind '{}'; Database error;",
-                new_event.kind,
-            )
-        })?;
-
-        let new_event_storage: storage::events::Event =
-            new_event.clone().try_into().with_context(|| {
-                format!(
-                    "could not publish event for kind '{}'; could not serialize event into storage",
-                    kind
-                )
-            })?;
-
-        storage::events::insert(&mut conn, &new_event_storage)
-            .await
-            .with_context(|| {
-                format!(
-                    "could not publish event for kind '{}'; Database insert error",
-                    kind
-                )
-            })?;
-
-        debug!(kind = %kind, emitted = new_event.emitted, "new event");
-        self.broadcast_channel
-            .send(new_event.clone())
-            .with_context(|| {
-                format!(
-                    "could not publish event for kind '{}'; Database error;",
-                    kind,
-                )
-            })?;
-
-        Ok(new_event)
-    }
-
-    /// Allows caller to emit a new event to the eventbus.
-    pub fn publish(self, kind: Kind) -> Event {
-        let new_event = Event::new(kind.clone());
-        let new_event_clone = new_event.clone();
-        tokio::spawn(async move {
-            let mut conn = match self.storage.write_conn().await {
-                Ok(conn) => conn,
-                Err(err) => {
-                    error!(error = %err, kind = %new_event.kind,  "Could not publish event; Database error;");
-                    return;
-                }
-            };
-
-            let new_event_storage: storage::events::Event = match new_event.clone().try_into() {
-                Ok(event) => event,
-                Err(err) => {
-                    error!(error = %err, kind = %new_event.kind,  "Could not publish event; Serialization error;");
-                    return;
-                }
-            };
-
-            match storage::events::insert(&mut conn, &new_event_storage).await {
-                Ok(_) => {}
-                Err(err) => {
-                    error!(error = %err, kind = %new_event.kind,  "Could not publish event; Database insert error");
-                    return;
-                }
-            };
-
-            trace!(id = new_event.id, kind = %kind, emitted = new_event.emitted, "new event");
-            match self.broadcast_channel.send(new_event.clone()) {
-                Ok(_) => {}
-                Err(err) => {
-                    trace!(
-                        error = %err,
-                        kind = %kind,
-                        "No receivers available to receive published message; This is not an actual error unless events \
-                         are being missed by known subscribed listeners.",
-                    );
-                }
-            };
-        });
-
-        new_event_clone
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(10));
     }
 }
 
 /// How many events pruning deletes before handing the write connection back.
 const PRUNE_BATCH_SIZE: i64 = 1000;
 
-/// Deletes events older than the retention period. Every write in Gofer shares one connection, publishing events
-/// included, so this works in batches and gives the connection back between them instead of holding it for the whole
-/// prune.
+/// Deletes events older than the retention period. Publishing needs the same write connection, so this works in batches
+/// and gives the connection back between them instead of holding it for the whole prune.
 async fn prune_events(storage: &storage::Db, retention: u64) -> Result<(), storage::StorageError> {
     let cutoff = epoch_milli().saturating_sub(retention.saturating_mul(1000));
     let cutoff_id = earliest_event_id_at(cutoff);
@@ -555,6 +504,7 @@ fn earliest_event_id_at(millis: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::tests::TestHarness;
 
     #[test]
     fn earliest_event_id_sorts_between_neighboring_milliseconds() {
@@ -578,5 +528,131 @@ mod tests {
         let event = Event::new(Kind::Any);
 
         assert!(cutoff_id < event.id);
+    }
+
+    const DAY_SECONDS: u64 = 24 * 60 * 60;
+
+    async fn setup() -> (TestHarness, EventBus) {
+        let harness = TestHarness::new_events().await;
+        let event_bus = EventBus::new(harness.db.clone(), DAY_SECONDS, DAY_SECONDS);
+
+        (harness, event_bus)
+    }
+
+    fn publish(event_bus: &EventBus, amount: usize) -> Vec<String> {
+        (0..amount)
+            .map(|i| {
+                event_bus
+                    .publish(Kind::CreatedNamespace {
+                        namespace_id: i.to_string(),
+                    })
+                    .id
+            })
+            .collect()
+    }
+
+    /// Reads as many events as were expected and then makes sure there are no more.
+    async fn assert_receives(listener: &mut EventListener, expected: &[String]) {
+        let mut received = vec![];
+        for _ in expected {
+            let event = tokio::time::timeout(Duration::from_secs(20), listener.next())
+                .await
+                .expect("Should not have to wait for an event that was published")
+                .unwrap();
+            received.push(event.id);
+        }
+        assert_eq!(received, expected);
+
+        let extra = tokio::time::timeout(Duration::from_millis(50), listener.next()).await;
+        assert!(extra.is_err(), "Got an event twice: {extra:?}");
+    }
+
+    #[tokio::test]
+    async fn listeners_that_fall_behind_miss_nothing() {
+        let (_harness, event_bus) = setup().await;
+        let mut slow = event_bus.subscribe_live();
+        let mut fast = event_bus.subscribe_live();
+
+        // Far more than the channel holds. Once `fast` has them all, `slow` has lost most of them.
+        let published = publish(&event_bus, 350);
+        assert_receives(&mut fast, &published).await;
+        assert_receives(&mut slow, &published).await;
+
+        // It's back on the channel now, and still hears about new ones.
+        let published = publish(&event_bus, 3);
+        assert_receives(&mut slow, &published).await;
+    }
+
+    #[tokio::test]
+    async fn listeners_can_start_in_the_past() {
+        let (_harness, event_bus) = setup().await;
+        let mut live = event_bus.subscribe_live();
+
+        // More than one batch, so it has to keep its place between them.
+        let mut published = publish(&event_bus, 120);
+        assert_receives(&mut live, &published).await;
+
+        let mut from_the_tenth = event_bus.subscribe_after(&published[9]);
+        published.extend(publish(&event_bus, 5));
+        assert_receives(&mut from_the_tenth, &published[10..]).await;
+
+        let mut from_now = event_bus.subscribe_after(&position_now());
+        let published = publish(&event_bus, 2);
+        assert_receives(&mut from_now, &published).await;
+    }
+
+    #[tokio::test]
+    async fn unreadable_events_are_skipped() {
+        let (harness, event_bus) = setup().await;
+
+        let unreadable = storage::events::Event {
+            id: position_now(),
+            kind: r#"{"no_longer_a_kind":{}}"#.into(),
+            details: String::new(),
+            emitted: "0".into(),
+        };
+        let mut conn = harness.write_conn().await.unwrap();
+        storage::events::insert(&mut conn, &unreadable)
+            .await
+            .unwrap();
+        drop(conn);
+
+        let published = publish(&event_bus, 1);
+        assert_receives(&mut event_bus.subscribe_after(""), &published).await;
+    }
+
+    #[tokio::test]
+    async fn events_that_cannot_be_saved_are_retried() {
+        let (harness, event_bus) = setup().await;
+        let mut listener = event_bus.subscribe_live();
+
+        let mut conn = harness.write_conn().await.unwrap();
+        sqlx::query("ALTER TABLE events RENAME TO broken;")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        drop(conn);
+
+        let published = publish(&event_bus, 3);
+        let early = tokio::time::timeout(Duration::from_millis(300), listener.next()).await;
+        assert!(
+            early.is_err(),
+            "Events shouldn't be sent before they're saved"
+        );
+
+        let mut conn = harness.write_conn().await.unwrap();
+        sqlx::query("ALTER TABLE broken RENAME TO events;")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        drop(conn);
+
+        assert_receives(&mut listener, &published).await;
+
+        let mut conn = harness.read_conn().await.unwrap();
+        let saved = storage::events::list(&mut conn, 0, 10, false)
+            .await
+            .unwrap();
+        assert_eq!(saved.len(), 3);
     }
 }

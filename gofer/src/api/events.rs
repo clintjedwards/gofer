@@ -1,8 +1,7 @@
 use super::permissioning::{Action, GlobalResource, Requirement};
 use crate::{
     api::{
-        ApiState, PreflightOptions, StreamEnd, close_websocket_stream,
-        event_utils::{Event, EventListener},
+        ApiState, PreflightOptions, StreamEnd, close_websocket_stream, event_utils::Event,
         format_duration, listen_for_terminate_signal, websocket_error,
     },
     http_error, storage,
@@ -95,7 +94,7 @@ pub async fn stream_events(
         return Ok(());
     }
 
-    let mut conn = match api_state.storage.read_conn().await {
+    let mut conn = match api_state.event_storage.read_conn().await {
         Ok(conn) => conn,
         Err(e) => {
             return Err(websocket_error(
@@ -271,7 +270,7 @@ pub async fn get_event(
         )
         .await?;
 
-    let mut conn = match api_state.storage.read_conn().await {
+    let mut conn = match api_state.event_storage.read_conn().await {
         Ok(conn) => conn,
         Err(e) => {
             return Err(http_error!(
@@ -340,7 +339,7 @@ pub async fn delete_event(
         )
         .await?;
 
-    let mut conn = match api_state.storage.write_conn().await {
+    let mut conn = match api_state.event_storage.write_conn().await {
         Ok(conn) => conn,
         Err(e) => {
             return Err(http_error!(

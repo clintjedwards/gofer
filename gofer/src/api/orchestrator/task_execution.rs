@@ -29,7 +29,7 @@ impl RunShepherd {
     pub(super) async fn launch_task_execution(
         self,
         barrier: Arc<Barrier>,
-        event_stream: Box<dyn EventListener>,
+        event_stream: EventListener,
         task: tasks::Task,
     ) {
         // wait for all the other threads to get to this point so everyone starts out at the same point in the event bus.
@@ -46,7 +46,7 @@ impl RunShepherd {
 
     async fn run_task_execution(
         &self,
-        mut event_stream: Box<dyn EventListener>,
+        mut event_stream: EventListener,
         task: &tasks::Task,
     ) -> Result<()> {
         let (mut task_execution, env_vars) = self.create_task_execution(task).await?;
@@ -298,7 +298,7 @@ impl RunShepherd {
     /// the task execution was cancelled while it waited, in which case it's already been marked as cancelled.
     async fn wait_for_parents(
         &self,
-        event_stream: &mut Box<dyn EventListener>,
+        event_stream: &mut EventListener,
         task: &tasks::Task,
     ) -> Option<HashMap<String, task_executions::Status>> {
         // <task_execution_id> => <status>
@@ -513,7 +513,7 @@ impl RunShepherd {
     /// container until it exits or is cancelled.
     fn spawn_task_execution_monitors(
         &self,
-        event_stream: Box<dyn EventListener>,
+        event_stream: EventListener,
         container_id: String,
         task_execution: task_executions::TaskExecution,
     ) {
@@ -755,7 +755,7 @@ impl RunShepherd {
     /// Update the status of the task accordingly.
     async fn monitor_task_execution(
         &self,
-        mut event_stream: Box<dyn EventListener>,
+        mut event_stream: EventListener,
         container_id: String,
         task_execution: task_executions::TaskExecution,
     ) -> Result<()> {

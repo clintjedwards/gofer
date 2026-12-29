@@ -872,7 +872,7 @@ A run is one or more tasks being executed on behalf of some extension. Run is a 
 | ----- | ---- | -------- | ----------- |
 | `created` | integer | yes | Time the run was created in epoch milliseconds. A run can sit queued behind the pipeline's parallelism limit for a while, so this can be well before `started`. |
 | `ended` | integer | yes | Time of run end in epoch milliseconds. |
-| `event_id` | string (nullable) | no | The UUID of the QueuedRun event for this run. Essentially pointing to the start of the run in the event stream. This is used internally to help with run recovery. |
+| `event_id` | string (nullable) | no | Where this run starts in the event stream. Every event about the run has an id that sorts after this one. It isn't the id of an event itself. This is used internally to help with run recovery. |
 | `initiator` | [Initiator](#initiator) | yes | Information about what started the run. |
 | `namespace_id` | string | yes | Unique identifier of the target namespace. |
 | `pipeline_config_version` | integer | yes | Which version of the pipeline did this run execute. |
@@ -940,7 +940,7 @@ One of the variants below. Variants without a payload are sent as a plain string
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
-| `database_bytes` | integer | yes | Size of Gofer's database file, including its write-ahead log. |
+| `database_bytes` | integer | yes | Size of Gofer's main and events databases, including their write-ahead logs. |
 | `images_bytes` | integer | yes | Bytes taken up by the images tasks and extensions run as. Pipelines and extensions share image layers, so each layer counts once. |
 | `object_store` | [ObjectStoreUsage](#objectstoreusage) | yes |  |
 

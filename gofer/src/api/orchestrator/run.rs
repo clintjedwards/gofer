@@ -11,7 +11,7 @@ use crate::{
 
 use anyhow::{Context, Result};
 use sqlx::SqliteConnection;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use tokio::sync::Barrier;
 use tokio_util::task::TaskTracker;
 use tracing::{error, trace};
@@ -174,7 +174,7 @@ impl RunShepherd {
     /// except that only the task executions that hadn't finished are launched again, and everything reads the event
     /// bus from where the run began instead of from now, so events that happened while Gofer was down aren't missed.
     ///
-    /// run_event_id is the id of the event published when the run was queued.
+    /// run_event_id is the position in the event log from when the run was queued.
     pub async fn start_run_recovery(self, run_event_id: String) -> Result<()> {
         trace!(
             namespace_id = self.pipeline.metadata.namespace_id.clone(),
@@ -186,7 +186,27 @@ impl RunShepherd {
 
         self.announce_start();
 
-        let tasks = self.unfinished_tasks().await?;
+        let finished = self.finished_task_executions().await?;
+
+        let tasks = (self.pipeline.config.tasks.values())
+            .filter(|task| !finished.contains_key(&task.id))
+            .cloned()
+            .collect();
+
+        // A task execution is saved as complete just before its event is, so if Gofer stopped in between, the event
+        // never made it. The run would then wait forever for a task that's already done. There's no cheap way to tell
+        // which ones are missing, so they're all published again; hearing that a task finished twice changes nothing.
+        for (task_execution_id, status) in finished {
+            self.api_state
+                .event_bus
+                .publish(event_utils::Kind::CompletedTaskExecution {
+                    namespace_id: self.pipeline.metadata.namespace_id.clone(),
+                    pipeline_id: self.pipeline.metadata.pipeline_id.clone(),
+                    run_id: self.run.run_id,
+                    task_execution_id,
+                    status,
+                });
+        }
 
         self.launch_tasks(tasks, Some(run_event_id)).await
     }
@@ -206,8 +226,8 @@ impl RunShepherd {
             });
     }
 
-    /// The tasks whose task executions hadn't completed when Gofer stopped.
-    async fn unfinished_tasks(&self) -> Result<Vec<tasks::Task>> {
+    /// How each of the run's task executions that completed before Gofer stopped ended, by id.
+    async fn finished_task_executions(&self) -> Result<HashMap<String, task_executions::Status>> {
         let mut conn = self
             .api_state
             .storage
@@ -224,20 +244,20 @@ impl RunShepherd {
         .await
         .context("Could not get task execution list while attempting to recover run")?;
 
-        let mut unfinished_tasks = vec![];
+        let mut finished = HashMap::new();
 
         for task_execution in task_executions {
             let task_execution: task_executions::TaskExecution =
                 task_execution.try_into().context(
-                    "Could not serialize task execution while attempting to query for unfinished tasks",
+                    "Could not serialize task execution while attempting to query for finished tasks",
                 )?;
 
-            if task_execution.state != task_executions::State::Complete {
-                unfinished_tasks.push(task_execution.task);
+            if task_execution.state == task_executions::State::Complete {
+                finished.insert(task_execution.task_id, task_execution.status);
             }
         }
 
-        Ok(unfinished_tasks)
+        Ok(finished)
     }
 
     /// Launches a task execution for each task, plus the run monitor that waits for them all to finish. Everything
@@ -256,7 +276,7 @@ impl RunShepherd {
         let barrier = Arc::new(Barrier::new(tasks.len() + 1));
 
         for task in tasks {
-            let event_stream = self.subscribe(replay_from.as_deref()).await?;
+            let event_stream = self.subscribe(replay_from.as_deref());
 
             tokio::spawn(
                 self.clone()
@@ -264,36 +284,26 @@ impl RunShepherd {
             );
         }
 
-        let event_stream = self.subscribe(replay_from.as_deref()).await?;
+        let event_stream = self.subscribe(replay_from.as_deref());
 
         tokio::spawn(async move { self.monitor_run(barrier, event_stream).await });
 
         Ok(())
     }
 
-    async fn subscribe(&self, replay_from: Option<&str>) -> Result<Box<dyn EventListener>> {
-        let Some(event_id) = replay_from else {
-            return Ok(Box::new(self.api_state.event_bus.subscribe_live()));
-        };
-
-        let event_stream = self
-            .api_state
-            .event_bus
-            .subscribe_historical(Some(event_id.to_string()))
-            .await
-            .context(
-                "Could not establish event stream while attempting to recover unfinished run",
-            )?;
-
-        Ok(Box::new(event_stream))
+    fn subscribe(&self, replay_from: Option<&str>) -> EventListener {
+        match replay_from {
+            Some(event_id) => self.api_state.event_bus.subscribe_after(event_id),
+            None => self.api_state.event_bus.subscribe_live(),
+        }
     }
 
     /// Listens to messages from the event bus and updates the status of the run in-progress.
-    async fn monitor_run(&self, barrier: Arc<Barrier>, mut event_stream: Box<dyn EventListener>) {
+    async fn monitor_run(&self, barrier: Arc<Barrier>, mut event_stream: EventListener) {
         // wait for all the other threads to get to this point so everyone starts out at the same point in the event bus.
         barrier.wait().await;
 
-        let mut completed_tasks = std::collections::HashMap::new();
+        let mut completed_tasks = HashMap::new();
         let mut is_cancelled = false;
         let mut is_failed = false;
 

@@ -6772,7 +6772,7 @@
           },
           "event_id": {
             "nullable": true,
-            "description": "The UUID of the QueuedRun event for this run. Essentially pointing to the start of the run in the event stream.\n\nThis is used internally to help with run recovery.",
+            "description": "Where this run starts in the event stream. Every event about the run has an id that sorts after this one. It isn't the id of an event itself.\n\nThis is used internally to help with run recovery.",
             "type": "string"
           },
           "initiator": {
@@ -7067,7 +7067,7 @@
         "type": "object",
         "properties": {
           "database_bytes": {
-            "description": "Size of Gofer's database file, including its write-ahead log.",
+            "description": "Size of Gofer's main and events databases, including their write-ahead logs.",
             "type": "integer",
             "format": "uint64",
             "minimum": 0

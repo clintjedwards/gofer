@@ -161,6 +161,10 @@ pub struct ApiState {
     /// using this storage mechanism.
     storage: storage::Db,
 
+    /// The database events are kept in, which is separate so that saving them never waits behind other writes.
+    /// Publishing goes through `event_bus`; this is for looking up and deleting events that already happened.
+    event_storage: storage::Db,
+
     /// `Containers` is the mechanism in which Gofer uses to run its containers(tasks and extensions). This is the
     /// connection to Docker.
     containers: containers::Containers,
@@ -201,6 +205,7 @@ impl ApiState {
         config_path: Option<PathBuf>,
         containers: containers::Containers,
         event_bus: event_utils::EventBus,
+        event_storage: storage::Db,
         ignore_pipeline_run_events: atomic::AtomicBool,
         images: images::Images,
         object_store: Box<dyn object_store::ObjectStore>,
@@ -213,6 +218,7 @@ impl ApiState {
             config_path,
             containers,
             event_bus,
+            event_storage,
             extensions: DashMap::new(),
             ignore_pipeline_run_events,
             images,
@@ -322,6 +328,9 @@ async fn init_api(
     let storage = storage::Db::new(&conf.server.storage_path)
         .await
         .context("Could not initialize storage")?;
+    let event_storage = storage::Db::new_events(&storage::events_path(&conf.server.storage_path))
+        .await
+        .context("Could not initialize event storage")?;
     let containers = containers::Containers::new(&conf.docker)
         .await
         .context("Could not initialize containers")?;
@@ -336,7 +345,7 @@ async fn init_api(
         .await
         .context("Could not initialize secret store")?;
     let event_bus = event_utils::EventBus::new(
-        storage.clone(),
+        event_storage.clone(),
         conf.api.event_log_retention_seconds,
         conf.api.event_prune_interval_seconds,
     );
@@ -374,6 +383,7 @@ async fn init_api(
         config_path,
         containers,
         event_bus,
+        event_storage,
         ignore_pipeline_runs,
         images,
         object_store,

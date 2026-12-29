@@ -441,6 +441,12 @@ impl Orchestrator {
             new_run.ended = new_run.created;
         }
 
+        // Marks where this run's events start, so recovering it after a restart knows where to read from. It has to be
+        // made before the run is committed, since the dispatcher can start the run as soon as it can see it.
+        if skip_date.is_none() {
+            new_run.event_id = Some(event_utils::position_now());
+        }
+
         let new_run_storage = new_run
             .clone()
             .try_into()
@@ -480,35 +486,6 @@ impl Orchestrator {
             return Ok(new_run);
         }
 
-        // We emit the QueuedRun event so that the event stream is aware of the impending run. Then we insert that event_id
-        // into the database for the associated run. This helps us with detecting which runs are incomplete due to
-        // a crash within Gofer and helps us restore those runs.
-        let queued_run_event = api_state
-            .event_bus
-            .clone()
-            .publish(event_utils::Kind::QueuedRun {
-                namespace_id: namespace_id.to_string().clone(),
-                pipeline_id: pipeline_id.to_string().clone(),
-                run_id: new_run.run_id,
-            });
-
-        let fields = storage::runs::UpdatableFields {
-            event_id: Some(queued_run_event.id),
-            ..Default::default()
-        };
-
-        if let Err(e) = storage::runs::update(
-            &mut tx,
-            namespace_id,
-            pipeline_id,
-            new_run.run_id as i64,
-            fields,
-        )
-        .await
-        {
-            return Err(OrchestratorError::DatabaseGeneralError(e));
-        };
-
         // Stored before the run is committed, since the dispatcher can start it, and its tasks look for these, as
         // soon as it can see it.
         let run_key = (
@@ -527,6 +504,14 @@ impl Orchestrator {
                 storage::StorageError::Connection(e.to_string()),
             ));
         };
+
+        // Events are saved to a different database than runs, so nothing makes this wait for the transaction above.
+        // It's only published once that's committed, otherwise listeners could look for a run that isn't there yet.
+        api_state.event_bus.publish(event_utils::Kind::QueuedRun {
+            namespace_id: namespace_id.to_string(),
+            pipeline_id: pipeline_id.to_string(),
+            run_id: new_run.run_id,
+        });
 
         // The run is queued as pending; the dispatcher starts it once its pipeline has a free slot.
         self.notify_dispatcher();

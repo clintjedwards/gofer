@@ -196,7 +196,8 @@ pub struct Run {
     /// The token is deleted when the run ends, since only the run's own tasks use it.
     pub token_id: Option<String>,
 
-    /// The UUID of the QueuedRun event for this run. Essentially pointing to the start of the run in the event stream.
+    /// Where this run starts in the event stream. Every event about the run has an id that sorts after this one. It
+    /// isn't the id of an event itself.
     ///
     /// This is used internally to help with run recovery.
     pub event_id: Option<String>,

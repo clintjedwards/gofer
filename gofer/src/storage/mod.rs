@@ -15,6 +15,12 @@
 //! ```
 //! Sqlite optimizations started from: https://kerkour.com/sqlite-for-servers
 //!
+//! ## Two databases
+//!
+//! Events live in their own database file, next to the main one. Sqlite only allows one write at a time per database,
+//! and runs can't move forward until their events are saved, so sharing would leave them waiting behind every other
+//! write. A connection only reaches the tables of the database it came from: [`events`] needs one from
+//! [`Db::new_events`], and everything else needs one from [`Db::new`].
 pub mod deployments;
 pub mod events;
 pub mod extension_images;
@@ -37,8 +43,8 @@ pub mod tokens;
 
 use anyhow::{Context, Result};
 use sqlx::{
-    Pool, Sqlite, Transaction, migrate, pool::PoolConnection, sqlite::SqliteConnectOptions,
-    sqlite::SqlitePoolOptions,
+    Pool, Sqlite, Transaction, migrate, migrate::Migrator, pool::PoolConnection,
+    sqlite::SqliteConnectOptions, sqlite::SqlitePoolOptions,
 };
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -129,8 +135,36 @@ fn touch_file(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Where the events database goes for a main database at `storage_path`: beside it, so `/var/lib/gofer/gofer.db` gets
+/// `/var/lib/gofer/gofer_events.db`. It isn't its own setting because its default would be in `/tmp`, and anyone who
+/// missed it while upgrading would lose their events on the next reboot.
+pub fn events_path(storage_path: &str) -> String {
+    let path = Path::new(storage_path);
+
+    let mut name = path.file_stem().unwrap_or_default().to_os_string();
+    name.push("_events");
+
+    let mut events_path = path.with_file_name(name).into_os_string();
+    if let Some(extension) = path.extension() {
+        events_path.push(".");
+        events_path.push(extension);
+    }
+
+    events_path.to_string_lossy().into_owned()
+}
+
 impl Db {
+    /// Opens the main database, which holds everything except events.
     pub async fn new(path: &str) -> Result<Self> {
+        Self::open(path, migrate!("src/storage/migrations")).await
+    }
+
+    /// Opens the events database.
+    pub async fn new_events(path: &str) -> Result<Self> {
+        Self::open(path, migrate!("src/storage/event_migrations")).await
+    }
+
+    async fn open(path: &str, migrator: Migrator) -> Result<Self> {
         touch_file(Path::new(path))
             .with_context(|| format!("Could not create database file at '{path}'"))?;
 
@@ -161,7 +195,7 @@ impl Db {
             .await
             .with_context(|| format!("Could not open database at '{path}'"))?;
 
-        migrate!("src/storage/migrations")
+        migrator
             .run(&write_pool)
             .await
             .context("Could not apply database migrations")?;
@@ -227,6 +261,17 @@ pub(crate) mod tests {
 
             Self { db, storage_path }
         }
+
+        pub async fn new_events() -> Self {
+            let storage_path = format!(
+                "/tmp/gofer_tests_events{}.db",
+                uuid::Uuid::now_v7().simple()
+            );
+
+            let db = Db::new_events(&storage_path).await.unwrap();
+
+            Self { db, storage_path }
+        }
     }
 
     impl Deref for TestHarness {
@@ -245,6 +290,13 @@ pub(crate) mod tests {
         Db::new(&path.to_string_lossy()).await.unwrap();
 
         assert!(path.exists());
+    }
+
+    #[test]
+    fn events_path_is_beside_the_main_database() {
+        assert_eq!(events_path("/tmp/gofer.db"), "/tmp/gofer_events.db");
+        assert_eq!(events_path("/srv/v1.2/data"), "/srv/v1.2/data_events");
+        assert_eq!(events_path("gofer.db"), "gofer_events.db");
     }
 
     impl Drop for TestHarness {

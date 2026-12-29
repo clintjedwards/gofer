@@ -47,12 +47,13 @@ pub async fn list(
         .await
 }
 
-pub async fn list_by_id(
+/// Lists the events that come after `id`, oldest first. The id doesn't have to belong to an event.
+pub async fn list_after(
     conn: &mut SqliteConnection,
     id: &str,
     limit: i64,
 ) -> Result<Vec<Event>, StorageError> {
-    let sql = "SELECT id, kind, details, emitted FROM events WHERE id >= ? ORDER BY id LIMIT ?;";
+    let sql = "SELECT id, kind, details, emitted FROM events WHERE id > ? ORDER BY id LIMIT ?;";
 
     let query = sqlx::query_as::<_, Event>(sql).bind(id).bind(limit);
 
@@ -111,7 +112,7 @@ mod tests {
     use sqlx::{Sqlite, pool::PoolConnection};
 
     async fn setup() -> Result<(TestHarness, PoolConnection<Sqlite>), Box<dyn std::error::Error>> {
-        let harness = TestHarness::new().await;
+        let harness = TestHarness::new_events().await;
         let mut conn = harness.write_conn().await.unwrap();
 
         let event = Event {

@@ -234,14 +234,6 @@ CREATE TABLE IF NOT EXISTS task_executions (
 
 CREATE INDEX idx_taskexecutions_started ON task_executions (started);
 
-CREATE TABLE IF NOT EXISTS events (
-    id       TEXT    NOT NULL,
-    kind     TEXT    NOT NULL,
-    details  TEXT    NOT NULL,
-    emitted  TEXT    NOT NULL,
-    PRIMARY KEY (id)
-) STRICT;
-
 CREATE TABLE IF NOT EXISTS tokens (
     id          TEXT    NOT NULL,
     hash        TEXT    NOT NULL,

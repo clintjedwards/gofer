@@ -1678,7 +1678,7 @@ type Run struct {
 	// Ended Time of run end in epoch milliseconds.
 	Ended uint64 `json:"ended"`
 
-	// EventId The UUID of the QueuedRun event for this run. Essentially pointing to the start of the run in the event stream.
+	// EventId Where this run starts in the event stream. Every event about the run has an id that sorts after this one. It isn't the id of an event itself.
 	//
 	// This is used internally to help with run recovery.
 	EventId *string `json:"event_id"`
@@ -1802,7 +1802,7 @@ type Steps struct {
 
 // StorageUsage defines model for StorageUsage.
 type StorageUsage struct {
-	// DatabaseBytes Size of Gofer's database file, including its write-ahead log.
+	// DatabaseBytes Size of Gofer's main and events databases, including their write-ahead logs.
 	DatabaseBytes uint64 `json:"database_bytes"`
 
 	// ImagesBytes Bytes taken up by the images tasks and extensions run as. Pipelines and extensions share image layers, so each layer counts once.

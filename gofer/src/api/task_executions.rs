@@ -2,9 +2,8 @@ use super::permissioning::{Action, NamespaceResource, Requirement};
 use crate::{
     api::{
         ApiState, GOFER_EOF, PreflightOptions, StreamEnd, Variable, close_websocket_stream,
-        ensure_run_exists, epoch_milli,
-        event_utils::{self, EventListener},
-        format_duration, listen_for_terminate_signal, tasks, websocket_error,
+        ensure_run_exists, epoch_milli, event_utils, format_duration, listen_for_terminate_signal,
+        tasks, websocket_error,
     },
     containers, http_error, storage,
 };

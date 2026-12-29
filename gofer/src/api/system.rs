@@ -152,7 +152,7 @@ pub struct StorageUsage {
     /// each layer counts once.
     pub images_bytes: u64,
 
-    /// Size of Gofer's database file, including its write-ahead log.
+    /// Size of Gofer's main and events databases, including their write-ahead logs.
     pub database_bytes: u64,
 }
 
@@ -285,9 +285,10 @@ pub async fn get_system_status(
             )
         })?;
 
-    let database_bytes = database_size(&api_state.config.server.storage_path)
-        .await
-        .map_err(|e| {
+    let storage_path = &api_state.config.server.storage_path;
+    let mut database_bytes = 0;
+    for path in [storage_path.clone(), storage::events_path(storage_path)] {
+        database_bytes += database_size(&path).await.map_err(|e| {
             http_error!(
                 "Could not read the size of the database",
                 hyper::StatusCode::INTERNAL_SERVER_ERROR,
@@ -295,6 +296,7 @@ pub async fn get_system_status(
                 Some(e.into())
             )
         })?;
+    }
 
     let mut extensions: Vec<ExtensionSummary> = api_state
         .extensions
@@ -348,7 +350,7 @@ pub async fn get_system_status(
 
 const DAY_MILLIS: u64 = 24 * 60 * 60 * 1000;
 
-/// The database file plus the write-ahead log SQLite keeps next to it. Between checkpoints the log can grow well past
+/// A database file plus the write-ahead log SQLite keeps next to it. Between checkpoints the log can grow well past
 /// the database itself, so leaving it out would undercount.
 async fn database_size(path: &str) -> std::io::Result<u64> {
     let mut total = 0;

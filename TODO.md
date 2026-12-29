@@ -10,15 +10,6 @@ When an item is done, delete it. Git history has the record.
 
 Things that do the wrong thing today, even if rarely.
 
-### Events can be lost when the sqlite write connection is busy
-
-**Problem:** `EventBus::publish` only broadcasts an event after it's saved, and saving waits on the same single write
-connection everything else uses. If that wait passes sqlx's 30 second acquire timeout, the event is logged and
-dropped. Everything runs on events, so a dropped `CompletedTaskExecution` leaves its run stuck in `running` forever.
-
-**Possible fix:** Give the event log its own sqlite database, so saving an event never waits behind other writes.
-Broadcasting events without saving them isn't an option, since recovery and history depend on them being stored.
-
 ### Image cleanup can delete a blob that was just uploaded
 
 **Problem:** `remove_unless_newer` in `images.rs` checks a file's time and then deletes it. An upload can rename a
