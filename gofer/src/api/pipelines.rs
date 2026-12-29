@@ -2,7 +2,7 @@ use super::permissioning::{Action, NamespaceResource, Requirement};
 use crate::{
     api::{
         ApiState, PreflightOptions, ensure_namespace_exists, ensure_pipeline_exists, epoch_milli,
-        pipeline_configs,
+        pipeline_configs, store_cleanup,
     },
     http_error, storage,
 };
@@ -608,6 +608,12 @@ pub async fn delete_pipeline(
             Some(e.into())
         ));
     }
+
+    tokio::spawn(store_cleanup::clean_pipeline(
+        api_state.clone(),
+        path.namespace_id,
+        path.pipeline_id,
+    ));
 
     Ok(HttpResponseDeleted())
 }

@@ -42,6 +42,9 @@ pub trait SecretStore: Debug + Send + Sync + 'static {
     async fn get(&self, key: &str) -> Result<Value, SecretStoreError>;
     async fn put(&self, key: &str, content: Vec<u8>, force: bool) -> Result<(), SecretStoreError>;
     async fn delete(&self, key: &str) -> Result<(), SecretStoreError>;
+
+    /// Every key that starts with `prefix`, which has to be empty or end in `/`.
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, SecretStoreError>;
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq, Display, EnumString)]

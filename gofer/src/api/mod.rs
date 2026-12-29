@@ -17,6 +17,7 @@ mod pipelines;
 mod runs;
 mod secrets;
 mod static_router;
+mod store_cleanup;
 mod subscriptions;
 mod system;
 pub mod task_executions;
@@ -392,6 +393,14 @@ async fn init_api(
             )
         })?;
 
+    // Leftover uploads only waste space, so they're not worth keeping Gofer from starting.
+    if let Err(e) = (api_state.object_store)
+        .delete_prefix(objects::STAGING_PREFIX)
+        .await
+    {
+        error!(error = ?e, "Could not remove object uploads that never finished");
+    }
+
     namespaces::create_default_namespace(api_state.clone())
         .await
         .context("Could not create default namespace")?;
@@ -515,6 +524,7 @@ pub async fn start_web_service(conf: conf::api::ApiConfig, api_state: Arc<ApiSta
     tokio::spawn(extensions::health::poll(api_state.clone()));
     tokio::spawn(image_retention::run(api_state.clone()));
     tokio::spawn(orchestrator::sweep_finished_runs(api_state.clone()));
+    tokio::spawn(store_cleanup::sweep(api_state.clone()));
 
     shutdown
         .await

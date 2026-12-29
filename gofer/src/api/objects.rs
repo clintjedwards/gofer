@@ -32,6 +32,10 @@ pub fn extension_object_store_key(extension_id: &str, key: &str) -> String {
     format!("extension/{extension_id}/{key}")
 }
 
+/// Where uploads are kept until they're known to fit. Emptied when Gofer starts, since anything still there then was
+/// cut off by a crash.
+pub const STAGING_PREFIX: &str = "staging/";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PipelineObjectPathArgsRoot {
     /// The unique identifier for the target namespace.
@@ -658,7 +662,7 @@ async fn store_object(
         Ok(chunk)
     });
 
-    let staging_key = format!("staging/{}", uuid::Uuid::now_v7().simple());
+    let staging_key = format!("{STAGING_PREFIX}{}", uuid::Uuid::now_v7().simple());
 
     let size = match api_state
         .object_store

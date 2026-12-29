@@ -1,6 +1,8 @@
 use super::permissioning::{Action, Requirement};
 use crate::{
-    api::{ApiState, PreflightOptions, epoch_milli, event_utils, is_valid_identifier},
+    api::{
+        ApiState, PreflightOptions, epoch_milli, event_utils, is_valid_identifier, store_cleanup,
+    },
     http_error, storage,
 };
 use anyhow::{Context, Result, bail};
@@ -545,6 +547,11 @@ pub async fn delete_namespace(
         .publish(event_utils::Kind::DeletedNamespace {
             namespace_id: path.namespace_id.clone(),
         });
+
+    tokio::spawn(store_cleanup::clean_namespace(
+        api_state.clone(),
+        path.namespace_id,
+    ));
 
     Ok(HttpResponseDeleted())
 }

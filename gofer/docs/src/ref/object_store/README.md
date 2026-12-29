@@ -22,7 +22,8 @@ gofer pipeline object get my_key1 --pipeline my-pipeline
 Inside a task you can leave off `--pipeline`. The CLI falls back to `GOFER_PIPELINE_ID`, which Gofer sets on every
 task.
 
-Pipeline objects are kept until you delete them. Each pipeline can store up to `pipeline_max_size` of objects.
+Pipeline objects are kept until you delete them or their pipeline. Each pipeline can store up to `pipeline_max_size` of
+objects.
 
 ## Keys
 

@@ -43,21 +43,16 @@ in the queue for longer, or a task that starts more than an hour in, gets an exp
 **Possible fix:** Have Gofer ask the extension for a fresh value when each task starts, instead of the extension
 handing one over when the run starts. This is a new extension API, so it likely needs some design.
 
-### Deleting a pipeline leaves its secret values behind
+### Deleting a pipeline can leave a run's API token working
 
-**Problem:** The `secret_store_pipeline_keys` rows cascade away with the pipeline, but nothing deletes the values they
-pointed to in the secret store. That covers pipeline secrets and the secret behind the `inject_api_token` token.
+**Problem:** A run deletes its `inject_api_token` token when it ends, and the sweep that catches missed ones finds them
+through the `runs` table. Deleting a pipeline or namespace takes those rows with it, so the token of a run that was
+still queued, or that Gofer crashed during, is never deleted. It works until it expires, up to 3 weeks later. The
+pipeline's `inject_api_token` role is left behind too, so the token would also work on a new pipeline with the same
+name.
 
-**Possible fix:** Delete the values along with the pipeline, plus a sweep for values no row points to, so a delete
-that was cut short still gets cleaned up.
-
-### Deleting things leaves object store files behind
-
-**Problem:** Deleting a pipeline, namespace, or extension removes its object rows through the DB cascade, but nothing
-deletes the files in the store. They take disk space without counting toward any object size limit.
-
-**Possible fix:** Delete the files along with the rows, and add a sweep that removes store keys with no DB row. The
-sweep also catches uploads that finished right before a crash.
+**Possible fix:** Delete the pipeline's run tokens and its role in the same transaction that deletes the pipeline, and
+do the same for every pipeline in a deleted namespace.
 
 ## Runs and pipelines
 
@@ -207,8 +202,7 @@ writes the same way the sqlite store does.
 stored again.
 
 **Possible fix:** Content addressing could make the default store good enough for small to medium deployments, and
-might make cleanup simpler. Unclear yet whether it's worth it; worth looking at alongside
-[object store files left behind](#deleting-things-leaves-object-store-files-behind).
+might make cleanup simpler. Unclear yet whether it's worth it.
 
 ## API and CLI
 

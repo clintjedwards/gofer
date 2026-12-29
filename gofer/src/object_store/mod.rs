@@ -65,6 +65,14 @@ pub trait ObjectStore: Debug + Send + Sync + 'static {
     #[allow(dead_code)]
     async fn delete(&self, key: &str) -> Result<(), ObjectStoreError>;
 
+    /// Every key that starts with `prefix`, which has to be empty or end in `/`. Uploads that haven't finished aren't
+    /// included.
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, ObjectStoreError>;
+
+    /// Deletes everything that starts with `prefix`, which has to end in `/`. Unlike deleting what `list` returns, this
+    /// also gets what's left of uploads that never finished, so nothing can be uploading there.
+    async fn delete_prefix(&self, prefix: &str) -> Result<(), ObjectStoreError>;
+
     /// The total space the store has, in bytes, or `None` for stores that don't have a fixed size, like a bucket
     /// that just keeps billing. Asked on every upload, so a store that grows is picked up without a restart.
     async fn capacity(&self) -> Result<Option<u64>, ObjectStoreError>;

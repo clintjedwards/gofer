@@ -7,7 +7,7 @@ use crate::{
             Action, ExtensionGrant, ExtensionResource, GlobalGrant, GlobalResource, Grants,
             NamespaceGrant, NamespaceResource, Requirement, Role,
         },
-        subscriptions, tokens, websocket_error,
+        store_cleanup, subscriptions, tokens, websocket_error,
     },
     containers::{self, GetLogsRequest},
     http_error, storage,
@@ -1006,6 +1006,11 @@ pub async fn purge_extension(
 
     // Only forget the extension once the database agrees it's gone, so a failed purge can be retried.
     let _ = api_state.extensions.remove(&path.extension_id);
+
+    tokio::spawn(store_cleanup::clean_extension(
+        api_state.clone(),
+        path.extension_id,
+    ));
 
     Ok(HttpResponseDeleted())
 }

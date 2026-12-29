@@ -282,6 +282,19 @@ impl SecretStore for Engine {
             .map_err(|e| map_sqlx_error(e, sql))
             .await
     }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, SecretStoreError> {
+        let mut conn = self.read_conn().await?;
+
+        // Not LIKE, since keys can contain `_`, which it treats as a wildcard.
+        let sql = "SELECT key FROM secrets WHERE substr(key, 1, length(?1)) = ?1;";
+
+        sqlx::query_scalar(sql)
+            .bind(prefix)
+            .fetch_all(&mut *conn)
+            .map_err(|e| map_sqlx_error(e, sql))
+            .await
+    }
 }
 
 #[cfg(test)]
@@ -358,6 +371,22 @@ pub(crate) mod tests {
         let ciphertext = encrypt(key, b"gofer secret").unwrap();
 
         assert_eq!(decrypt(key, &ciphertext).unwrap(), b"gofer secret");
+    }
+
+    #[tokio::test]
+    async fn list_only_returns_keys_under_prefix() {
+        let harness = setup().await.unwrap();
+
+        for key in ["pipeline/a/one", "pipeline/a/two", "pipeline/ab/one"] {
+            harness.put(key, b"x".to_vec(), false).await.unwrap();
+        }
+
+        let mut keys = harness.list("pipeline/a/").await.unwrap();
+        keys.sort();
+        assert_eq!(keys, ["pipeline/a/one", "pipeline/a/two"]);
+
+        assert_eq!(harness.list("").await.unwrap().len(), 4);
+        assert!(harness.list("missing/").await.unwrap().is_empty());
     }
 
     #[tokio::test]

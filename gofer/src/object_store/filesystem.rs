@@ -2,8 +2,8 @@ use super::{ObjectStore, ObjectStoreError};
 use anyhow::Result;
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::StreamExt;
-use object_store::{ObjectStoreExt, WriteMultipart, local::LocalFileSystem};
+use futures::{StreamExt, TryStreamExt};
+use object_store::{ObjectStore as _, ObjectStoreExt, WriteMultipart, local::LocalFileSystem};
 use serde::Deserialize;
 use std::pin::Pin;
 use tokio_stream::Stream;
@@ -175,6 +175,30 @@ impl ObjectStore for Engine {
         Ok(())
     }
 
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, ObjectStoreError> {
+        let path = object_store::path::Path::from(prefix);
+
+        self.store
+            .list(Some(&path))
+            .map_ok(|object| object.location.to_string())
+            .try_collect()
+            .await
+            .map_err(ObjectStoreError::from)
+    }
+
+    async fn delete_prefix(&self, prefix: &str) -> Result<(), ObjectStoreError> {
+        let path = std::path::Path::new(&self.path).join(prefix);
+
+        match tokio::fs::remove_dir_all(&path).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(ObjectStoreError::Internal(format!(
+                "Could not delete '{}'; {e}",
+                path.display()
+            ))),
+        }
+    }
+
     async fn capacity(&self) -> Result<Option<u64>, ObjectStoreError> {
         filesystem_size(&self.path).map(Some).map_err(|e| {
             ObjectStoreError::Internal(format!(
@@ -292,6 +316,40 @@ pub(crate) mod tests {
             harness.get("test_key_stream").await.unwrap_err(),
             ObjectStoreError::NotFound
         );
+    }
+
+    #[tokio::test]
+    async fn list_only_returns_keys_under_prefix() {
+        let harness = setup().await.unwrap();
+
+        for key in ["pipeline/a/one", "pipeline/a/two", "pipeline/ab/one"] {
+            harness.put(key, Bytes::from("x"), false).await.unwrap();
+        }
+
+        let mut keys = harness.list("pipeline/a/").await.unwrap();
+        keys.sort();
+        assert_eq!(keys, ["pipeline/a/one", "pipeline/a/two"]);
+
+        assert_eq!(harness.list("").await.unwrap().len(), 5);
+        assert!(harness.list("missing/").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    /// A crash in the middle of an upload leaves a partial file that `list` doesn't return.
+    async fn delete_prefix_removes_unfinished_uploads() {
+        let harness = setup().await.unwrap();
+
+        let staging = std::path::Path::new(&harness.storage_path).join("staging");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join("upload#1"), "partial").unwrap();
+        assert!(harness.list("staging/").await.unwrap().is_empty());
+
+        harness.delete_prefix("staging/").await.unwrap();
+        assert!(!staging.exists());
+        assert!(harness.get("test_key").await.is_ok());
+
+        // There's nothing there now, which is fine.
+        harness.delete_prefix("staging/").await.unwrap();
     }
 
     #[tokio::test]
